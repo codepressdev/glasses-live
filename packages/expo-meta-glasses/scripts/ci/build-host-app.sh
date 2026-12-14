@@ -168,12 +168,26 @@ with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
     w.writeframes(b"".join(struct.pack("<hh", s, s) for s in (int(8000 * math.sin(i * 2 * math.pi * 220 / 48000)) for i in range(72000))))
 PY
-  SIMCTL_CHILD_GLASSES_SELFTEST_VIDEO="$container/tmp/feed.mp4" \
-  SIMCTL_CHILD_GLASSES_SELFTEST_WAV="$container/tmp/speech.wav" \
-    perl -e 'alarm shift; exec @ARGV' 240 \
-    xcrun simctl launch --console-pty --terminate-running-process "$udid" dev.glasseslive.hostapp -GlassesLiveSelfTest \
-    >"$work/selftest.log" 2>&1 || true
-  result="$(grep -a -o 'GLASSES_SELFTEST_RESULT .*' "$work/selftest.log" | tail -1 | sed 's/^GLASSES_SELFTEST_RESULT //')"
+  # Launch without a console PTY (that can hang on CI) and poll for the result line.
+  log="$work/selftest.log"
+  : >"$log"
+  result=""
+  for attempt in 1 2; do
+    echo "launch attempt $attempt"
+    SIMCTL_CHILD_GLASSES_SELFTEST_VIDEO="$container/tmp/feed.mp4" \
+    SIMCTL_CHILD_GLASSES_SELFTEST_WAV="$container/tmp/speech.wav" \
+      perl -e 'alarm shift; exec @ARGV' 90 xcrun simctl launch --terminate-running-process \
+      --stdout="$work/selftest-$attempt.out" --stderr="$work/selftest-$attempt.err" \
+      "$udid" dev.glasseslive.hostapp -GlassesLiveSelfTest || true
+    for _ in $(seq 1 150); do
+      if grep -a -q 'GLASSES_SELFTEST_RESULT ' "$work/selftest-$attempt.out" 2>/dev/null; then break; fi
+      sleep 1
+    done
+    cat "$work/selftest-$attempt.out" "$work/selftest-$attempt.err" >>"$log" 2>/dev/null || true
+    result="$(grep -a -o 'GLASSES_SELFTEST_RESULT .*' "$work/selftest-$attempt.out" 2>/dev/null | tail -1 | sed 's/^GLASSES_SELFTEST_RESULT //' || true)"
+    [ -n "$result" ] && break
+    xcrun simctl terminate "$udid" dev.glasseslive.hostapp 2>/dev/null || true
+  done
   if [ -z "$result" ]; then
     echo "FAIL - self-test printed no result"; tail -40 "$work/selftest.log"; fail=1
   else
