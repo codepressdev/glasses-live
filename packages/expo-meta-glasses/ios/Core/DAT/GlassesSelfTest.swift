@@ -74,6 +74,7 @@ enum GlassesSelfTest {
     var result: [String: Any] = ["ok": false]
     do {
       result["mockDeviceId"] = try MockDeviceHarness.shared.enable(videoURL: videoPath.map { URL(fileURLWithPath: $0) })
+      result["configureError"] = DATToolkit.lastConfigureError ?? NSNull()
       try MockDeviceHarness.shared.perform("battery", value: 64)
 
       var options = GlassesStartOptions()

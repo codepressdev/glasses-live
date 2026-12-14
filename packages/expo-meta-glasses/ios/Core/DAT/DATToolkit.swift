@@ -6,24 +6,51 @@ import MWDATCore
 enum DATToolkit {
   private static let lock = NSLock()
   private static var configured = false
+  /// Debug Mock Device Kit runs proceed even if `configure()` failed, as Meta's
+  /// own Mock Device Kit tests do (`try? Wearables.configure()`).
+  private static var tolerateConfigureFailure = false
+  private static var configureError: String?
+  /// Why the last `configure()` failed, if it did.
+  static var lastConfigureError: String? { lock.locked { configureError } }
 
-  /// `Wearables.configure()` exactly once, lazily: nothing runs until the app
-  /// first asks for glasses features.
+  /// `Wearables.configure()` exactly once, lazily (nothing runs until the app
+  /// first asks for glasses features) and always on the main thread, where
+  /// the toolkit expects to be set up at app launch.
   static func configureIfNeeded() throws {
-    try lock.locked {
-      guard !configured else { return }
-      do {
-        try Wearables.configure()
-      } catch {
-        if let wearablesError = error as? WearablesError, wearablesError == .alreadyConfigured {
-          // Someone else configured it first; that is fine.
-        } else {
-          throw GlassesError.toolkit("Could not configure the Meta Wearables toolkit: \(describe(error))")
-        }
-      }
-      configured = true
+    if lock.locked({ configured }) { return }
+    // Hop to main outside the lock so a main-thread caller can never deadlock on it.
+    if Thread.isMainThread {
+      try configureOnMain()
+    } else {
+      try DispatchQueue.main.sync { try configureOnMain() }
     }
   }
+
+  /// Runs only on the main thread, so calls are serialized.
+  private static func configureOnMain() throws {
+    if lock.locked({ configured }) { return }
+    do {
+      try Wearables.configure()
+    } catch {
+      if let wearablesError = error as? WearablesError, wearablesError == .alreadyConfigured {
+        // Someone else configured it first; that is fine.
+      } else {
+        let message = describe(error)
+        lock.locked { configureError = message }
+        if !lock.locked({ tolerateConfigureFailure }) {
+          throw GlassesError.toolkit("Could not configure the Meta Wearables toolkit: \(message)")
+        }
+      }
+    }
+    lock.locked { configured = true }
+  }
+
+  #if DEBUG
+  /// Debug only: used by the Mock Device Kit harness.
+  static func tolerateConfigureFailureForMockDevice() {
+    lock.locked { tolerateConfigureFailure = true }
+  }
+  #endif
 
   static func registrationState() throws -> String {
     try configureIfNeeded()

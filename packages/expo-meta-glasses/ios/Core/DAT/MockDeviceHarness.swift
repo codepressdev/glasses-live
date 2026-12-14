@@ -14,6 +14,7 @@ final class MockDeviceHarness {
   /// Pairs one simulated pair of glasses, powered on, unfolded and worn.
   /// `videoURL` (a local video file) becomes the camera feed.
   func enable(videoURL: URL?) throws -> String {
+    DATToolkit.tolerateConfigureFailureForMockDevice()
     try DATToolkit.configureIfNeeded()
     let kit = MockDeviceKit.shared
     if !kit.isEnabled { kit.enable() }
