@@ -95,4 +95,25 @@ final class HEVCFrameSamplerTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(b - a, 0.499)
     }
   }
+
+  /// The zero-write check is only as good as its detector: prove it sees a
+  /// file this process writes to its temp and cache folders.
+  func testDiskWriteDetectorSeesThisProcessWrites() throws {
+    let before = writableFileSnapshot()
+    let temp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("glasses-detector-\(UUID().uuidString).bin")
+    let cacheBase = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+    let cacheDir = cacheBase.appendingPathComponent(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)
+    try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+    let cached = cacheDir.appendingPathComponent("glasses-detector-\(UUID().uuidString).bin")
+    try Data([1, 2, 3]).write(to: temp)
+    try Data([4, 5]).write(to: cached)
+    defer {
+      try? FileManager.default.removeItem(at: temp)
+      try? FileManager.default.removeItem(at: cached)
+    }
+    let after = writableFileSnapshot()
+    let added = Set(after.keys).subtracting(before.keys).map { ($0 as NSString).lastPathComponent }
+    XCTAssertTrue(added.contains(temp.lastPathComponent), "temp write not detected: \(added)")
+    XCTAssertTrue(added.contains(cached.lastPathComponent), "cache write not detected: \(added)")
+  }
 }

@@ -78,6 +78,13 @@ echo "== pod install"
 grep -E "ExpoMetaGlasses|Meta Wearables" "$work/pod-install.log" || true
 
 echo "== xcodebuild (Debug, iOS simulator)"
+if [ "$mode" = dat ]; then
+  # Ad-hoc "sign to run locally", as Xcode does by default for the simulator:
+  # the toolkit needs the app's entitlements (keychain access) to configure.
+  signing=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=-" DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=NO)
+else
+  signing=(CODE_SIGNING_ALLOWED=NO)
+fi
 status=0
 xcodebuild build \
   -workspace ios/hostapp.xcworkspace \
@@ -86,7 +93,7 @@ xcodebuild build \
   -sdk iphonesimulator \
   -destination "generic/platform=iOS Simulator" \
   -derivedDataPath "$work/dd" \
-  CODE_SIGNING_ALLOWED=NO \
+  "${signing[@]}" \
   >"$work/xcodebuild.log" 2>&1 || status=$?
 if [ "$status" != 0 ]; then
   grep -E "error:" "$work/xcodebuild.log" | head -60 || true
@@ -132,6 +139,9 @@ else
   check "Info.plist has the MWDAT configuration" "/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' \"$work/Info.plist\" | grep -q glasseshost"
   check "Info.plist opts out of toolkit analytics" "[ \"\$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:Analytics:OptOut' \"$work/Info.plist\")\" = true ]"
   check "Bluetooth usage string present" "/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' \"$work/Info.plist\" >/dev/null"
+
+  echo "entitlements signed into the app:"
+  codesign -d --entitlements - "$bundle" 2>/dev/null | head -40 || echo "(none)"
 
   echo "== Simulator self-test: Mock Device Kit glasses, HEVC camera feed, WAV injection, hinge fold"
   udid="$(xcrun simctl list devices available -j | python3 -c '

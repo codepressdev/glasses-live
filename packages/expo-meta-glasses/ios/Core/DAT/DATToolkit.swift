@@ -6,9 +6,6 @@ import MWDATCore
 enum DATToolkit {
   private static let lock = NSLock()
   private static var configured = false
-  /// Debug Mock Device Kit runs proceed even if `configure()` failed, as Meta's
-  /// own Mock Device Kit tests do (`try? Wearables.configure()`).
-  private static var tolerateConfigureFailure = false
   private static var configureError: String?
   /// Why the last `configure()` failed, if it did.
   static var lastConfigureError: String? { lock.locked { configureError } }
@@ -37,20 +34,12 @@ enum DATToolkit {
       } else {
         let message = describe(error)
         lock.locked { configureError = message }
-        if !lock.locked({ tolerateConfigureFailure }) {
-          throw GlassesError.toolkit("Could not configure the Meta Wearables toolkit: \(message)")
-        }
+        // Touching `Wearables.shared` after a failed configure() is a fatal error, so never continue.
+        throw GlassesError.toolkit("Could not configure the Meta Wearables toolkit: \(message)")
       }
     }
     lock.locked { configured = true }
   }
-
-  #if DEBUG
-  /// Debug only: used by the Mock Device Kit harness.
-  static func tolerateConfigureFailureForMockDevice() {
-    lock.locked { tolerateConfigureFailure = true }
-  }
-  #endif
 
   static func registrationState() throws -> String {
     try configureIfNeeded()
