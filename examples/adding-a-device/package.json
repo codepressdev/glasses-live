@@ -1,0 +1,20 @@
+{
+  "name": "@glasses-live/example-device",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Typechecked examples from docs/adding-a-device.md: a minimal LiveDeviceAdapter and a protocol-v1 WebSocket device.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "glasses-live-example-device": "./dist/protocol-device.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@glasses-live/core": "workspace:*",
+    "@glasses-live/protocol": "workspace:*",
+    "ws": "^8.18.3"
+  }
+}

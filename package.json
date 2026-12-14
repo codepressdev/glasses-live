@@ -9,16 +9,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm -r --filter @glasses-live/protocol --filter @glasses-live/core --filter @glasses-live/bridge --filter @glasses-live/replay run build",
-    "typecheck": "pnpm -r --filter @glasses-live/protocol --filter @glasses-live/core --filter @glasses-live/bridge --filter @glasses-live/replay run typecheck",
-    "lint": "oxlint packages/protocol packages/core packages/bridge packages/replay",
+    "build": "pnpm -r --filter @glasses-live/protocol --filter @glasses-live/core --filter @glasses-live/bridge --filter @glasses-live/replay --filter @glasses-live/example-device run build",
+    "typecheck": "pnpm -r --filter @glasses-live/protocol --filter @glasses-live/core --filter @glasses-live/bridge --filter @glasses-live/replay --filter @glasses-live/example-device run typecheck",
+    "lint": "oxlint packages/protocol packages/core packages/bridge packages/replay examples",
     "test": "vitest run",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "check": "pnpm lint && pnpm typecheck && pnpm docs:examples:check && pnpm test && pnpm build",
     "replay": "pnpm -s build && node packages/replay/dist/cli.js",
     "replay:ci": "node packages/replay/dist/cli.js all --report replay-report.md",
     "replay:live": "pnpm -s build && node packages/replay/dist/cli.js live --report replay-live-report.md",
     "fixtures": "node packages/replay/scripts/gen-fixtures.mjs",
-    "fixtures:check": "node packages/replay/scripts/gen-fixtures.mjs --check"
+    "fixtures:check": "node packages/replay/scripts/gen-fixtures.mjs --check",
+    "docs:examples": "node scripts/sync-doc-examples.mjs",
+    "docs:examples:check": "node scripts/sync-doc-examples.mjs --check",
+    "example:device": "node examples/adding-a-device/dist/protocol-device.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

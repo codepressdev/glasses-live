@@ -1,4 +1,5 @@
 packages:
   - "packages/*"
+  - "examples/*"
   # Native Expo adapter installs standalone (`pnpm install --ignore-workspace`) with its own CI.
   - "!packages/expo-meta-glasses"
