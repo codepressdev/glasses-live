@@ -46,6 +46,7 @@ This writes `./glasses-live.env` with a random 256-bit bearer token (file mode 0
 
 ```sh
 node packages/bridge/dist/cli.js --mock
+# {"ts":"…","level":"info","event":"bridge.listening","host":"127.0.0.1","port":8787,"providers":"mock"}
 # glasses-live bridge on ws://127.0.0.1:8787/v1/session (mock)
 ```
 
@@ -70,6 +71,7 @@ connected to 127.0.0.1:8787
 ← transcript user: Mock transcript 1.
 ← state speaking (provider mock, lane composed)
 ← transcript assistant: This is the mock bridge. I have no camera view. I also received your sensor readings. Everything is working.
+← state listening (provider mock, lane composed)
 → session.stop
 ← state stopped (provider mock, lane composed)
 speaker audio received: … bytes
