@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["packages/{protocol,core,bridge,replay}/test/**/*.test.ts"],
+    include: ["packages/{protocol,core,bridge,replay}/test/**/*.test.ts", "examples/*/test/**/*.test.ts"],
     environment: "node",
     testTimeout: 15_000,
   },

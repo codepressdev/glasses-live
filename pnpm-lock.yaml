@@ -24,6 +24,18 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@22.20.8)(yaml@2.9.1)
 
+  examples/adding-a-device:
+    dependencies:
+      '@glasses-live/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@glasses-live/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      ws:
+        specifier: ^8.18.3
+        version: 8.23.2
+
   packages/bridge:
     dependencies:
       '@glasses-live/core':

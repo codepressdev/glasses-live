@@ -22,6 +22,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: Doc examples match the typechecked files
+        run: pnpm docs:examples:check
       - run: pnpm test
       - run: pnpm build
       - name: Bridge CLI smoke test
