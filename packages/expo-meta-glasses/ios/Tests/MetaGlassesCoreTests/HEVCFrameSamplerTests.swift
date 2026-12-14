@@ -68,7 +68,7 @@ final class HEVCFrameSamplerTests: XCTestCase {
       XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, 768)
       XCTAssertLessThan(frame.data.count, 200_000)
     }
-    XCTAssertEqual(frames.map { $0.seq }, Array(1...frames.count))
+    XCTAssertEqual(frames.map { $0.seq }, Array(stride(from: 1, through: frames.count, by: 1)))
   }
 
   func testRespectsSmallerLimitsAndNeverExceedsHardCaps() throws {

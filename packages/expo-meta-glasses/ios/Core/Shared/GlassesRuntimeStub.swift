@@ -53,5 +53,6 @@ final class GlassesRuntime {
   func injectWav(uri: String, realtime: Bool) async throws -> [String: Any] { throw GlassesError.notCompiled }
 
   static func handleOpenURL(_ url: URL) -> Bool { false }
+  static func runSelfTestIfRequested() {}
 }
 #endif

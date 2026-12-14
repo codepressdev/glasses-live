@@ -31,8 +31,8 @@ final class PCMAndWavTests: XCTestCase {
     XCTAssertEqual(audio.buffer.format.channelCount, 2)
     XCTAssertEqual(audio.durationMs, 1000, accuracy: 0.5)
     let pcm = try WavReader.micPCM16(from: audio)
-    // ~1 s at 16 kHz × 2 bytes; the resampler may hold back a few frames.
-    XCTAssertEqual(Double(pcm.count), 32_000, accuracy: 600)
+    // 1 s at 16 kHz × 2 bytes, tail included.
+    XCTAssertEqual(Double(pcm.count), 32_000, accuracy: 64)
   }
 
   func testParsesFloatAndRejectsGarbage() throws {
@@ -65,8 +65,23 @@ final class PCMAndWavTests: XCTestCase {
     let converter = PCMConverter(outputFormat: PCM.int16Format(sampleRate: 16_000))
     let input = AVAudioPCMBuffer(pcmFormat: PCM.floatFormat(sampleRate: 48_000), frameCapacity: 4800)!
     input.frameLength = 4800
-    let out = try converter.convert(input)
-    XCTAssertEqual(Double(out.frameLength), 1600, accuracy: 64)
+    let out = try converter.convert(input, flush: true)
+    XCTAssertEqual(Double(out.frameLength), 1600, accuracy: 16)
     XCTAssertEqual(out.format.sampleRate, 16_000)
+  }
+
+  func testLinearResamplerIsContinuousAndKeepsTheTail() {
+    let input = (0..<4800).map { Float(sin(Double($0) * 2 * .pi * 200 / 16_000)) }
+    let whole = LinearResampler(inputRate: 16_000, outputRate: 24_000).process(input)
+    XCTAssertEqual(Double(whole.count), 7200, accuracy: 2, "no tail may be held back")
+
+    let chunked = LinearResampler(inputRate: 16_000, outputRate: 24_000)
+    var pieces: [Float] = []
+    for start in stride(from: 0, to: input.count, by: 333) {
+      pieces += chunked.process(Array(input[start..<min(start + 333, input.count)]))
+    }
+    XCTAssertEqual(pieces.count, whole.count)
+    for (a, b) in zip(pieces, whole) { XCTAssertEqual(a, b, accuracy: 1e-5) }
+    XCTAssertEqual(LinearResampler(inputRate: 48_000, outputRate: 24_000).process(Array(repeating: 0.5, count: 960)).count, 480)
   }
 }

@@ -66,7 +66,9 @@ final class PCMConverter {
     self.outputFormat = outputFormat
   }
 
-  func convert(_ input: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+  /// Converts one buffer. With `flush`, also drains the resampler's held-back
+  /// tail (use for one-shot conversions; the converter is reset afterwards).
+  func convert(_ input: AVAudioPCMBuffer, flush: Bool = false) throws -> AVAudioPCMBuffer {
     if input.frameLength == 0 {
       return AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 1)!
     }
@@ -84,7 +86,7 @@ final class PCMConverter {
     guard let converter = converter else { throw GlassesError.audioEngine("No audio converter") }
 
     let ratio = outputFormat.sampleRate / input.format.sampleRate
-    let capacity = AVAudioFrameCount((Double(input.frameLength) * ratio).rounded(.up)) + 64
+    let capacity = AVAudioFrameCount((Double(input.frameLength) * ratio).rounded(.up)) + 4096
     guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
       throw GlassesError.audioEngine("Could not allocate an audio buffer")
     }
@@ -92,7 +94,7 @@ final class PCMConverter {
     var conversionError: NSError?
     let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
       if consumed {
-        inputStatus.pointee = .noDataNow
+        inputStatus.pointee = flush ? .endOfStream : .noDataNow
         return nil
       }
       consumed = true
@@ -102,6 +104,7 @@ final class PCMConverter {
     if status == .error {
       throw GlassesError.audioEngine("Audio conversion failed: \(conversionError?.localizedDescription ?? "unknown")")
     }
+    if flush { converter.reset() }
     return output
   }
 
@@ -135,5 +138,51 @@ final class PCMChunker {
     guard !pending.isEmpty else { return nil }
     defer { pending = Data() }
     return pending
+  }
+}
+
+/// Streaming linear-interpolation resampler for mono Float32. Unlike
+/// `AVAudioConverter` it holds back at most one input sample, so the end of a
+/// reply is never clipped. Plenty for speech between 16/24/48 kHz.
+final class LinearResampler {
+  let inputRate: Double
+  let outputRate: Double
+  private let step: Double
+  /// Next output position, in input-sample units since the stream began.
+  private var position: Double = 0
+  /// Stream index of the first sample of the next input chunk.
+  private var start: Int = 0
+  private var previous: Float?
+
+  init(inputRate: Double, outputRate: Double) {
+    self.inputRate = inputRate
+    self.outputRate = outputRate
+    step = inputRate / outputRate
+  }
+
+  func process(_ input: [Float]) -> [Float] {
+    guard !input.isEmpty else { return [] }
+    let count = input.count
+    var out: [Float] = []
+    out.reserveCapacity(Int(Double(count) / step) + 2)
+    while true {
+      let local = position - Double(start)
+      if local > Double(count - 1) { break }
+      let index = Int(local.rounded(.down))
+      let fraction = Float(local - Double(index))
+      let a = index < 0 ? (previous ?? input[0]) : input[index]
+      let b = index + 1 < count ? input[index + 1] : a
+      out.append(a + (b - a) * fraction)
+      position += step
+    }
+    previous = input[count - 1]
+    start += count
+    return out
+  }
+
+  func reset() {
+    position = 0
+    start = 0
+    previous = nil
   }
 }

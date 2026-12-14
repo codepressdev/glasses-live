@@ -101,18 +101,23 @@ echo "== Inspecting the build"
 fail=0
 check() { if eval "$2"; then echo "ok   - $1"; else echo "FAIL - $1"; fail=1; fi; }
 
-linked="$(otool -L "$binary" | tail -n +2)"
+# Debug builds keep the app's code in hostapp.debug.dylib next to a stub executable.
+binaries=("$binary")
+[ -f "$bundle/hostapp.debug.dylib" ] && binaries+=("$bundle/hostapp.debug.dylib")
+linked="$(for b in "${binaries[@]}"; do otool -L "$b" | tail -n +2; done)"
 embedded="$(ls "$bundle/Frameworks" 2>/dev/null || true)"
-symbols="$(nm -m "$binary" 2>/dev/null | grep -c 'MWDAT' || true)"
+symbols="$(for b in "${binaries[@]}"; do nm -m "$b" 2>/dev/null; done | grep -c 'MWDAT' || true)"
+app_symbols="$(for b in "${binaries[@]}"; do nm "$b" 2>/dev/null; done)"
+echo "inspected: ${binaries[*]}"
 echo "embedded frameworks: $(echo $embedded)"
-echo "MWDAT symbol references in main binary: $symbols"
+echo "MWDAT symbol references in app binaries: $symbols"
 
-check "ExpoMetaGlasses module compiled into the app" "nm \"$binary\" | grep -q ExpoMetaGlassesModule"
+check "ExpoMetaGlasses module compiled into the app" "echo \"\$app_symbols\" | grep -q ExpoMetaGlassesModule"
 
 if [ "$mode" = stub ]; then
   check "no MWDAT framework embedded" "! echo \"$embedded\" | grep -q MWDAT"
   check "no MWDAT framework linked" "! echo \"$linked\" | grep -q MWDAT"
-  check "zero MWDAT symbols in the app binary" "[ \"$symbols\" = 0 ]"
+  check "zero MWDAT symbols in the app binaries" "[ \"$symbols\" = 0 ]"
   check "no MWDAT pod in Podfile.lock" "! grep -q MWDAT ios/Podfile.lock"
   check "ExpoMetaGlasses pod vendors no framework" "! grep -q vendored_frameworks 'ios/Pods/Local Podspecs/ExpoMetaGlasses.podspec.json'"
   check "no toolkit frameworks fetched" "[ ! -d node_modules/@glasses-live/expo-meta-glasses/ios/vendor ]"
@@ -126,5 +131,62 @@ else
   check "Info.plist has the MWDAT configuration" "/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' \"$work/Info.plist\" | grep -q glasseshost"
   check "Info.plist opts out of toolkit analytics" "[ \"\$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:Analytics:OptOut' \"$work/Info.plist\")\" = true ]"
   check "Bluetooth usage string present" "/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' \"$work/Info.plist\" >/dev/null"
+
+  echo "== Simulator self-test: Mock Device Kit glasses, HEVC camera feed, WAV injection, hinge fold"
+  udid="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+best = None
+for runtime, items in json.load(sys.stdin)["devices"].items():
+    if "iOS" not in runtime:
+        continue
+    version = tuple(int(p) for p in runtime.rsplit("iOS-", 1)[-1].split("-") if p.isdigit())
+    for d in items:
+        if d.get("isAvailable") and d["name"].startswith("iPhone") and (best is None or version > best[0]):
+            best = (version, d["udid"])
+print(best[1] if best else "")
+')"
+  xcrun simctl boot "$udid" 2>/dev/null || true
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+  xcrun simctl install "$udid" "$bundle"
+  container="$(xcrun simctl get_app_container "$udid" dev.glasseslive.hostapp data)"
+  mkdir -p "$container/tmp"
+  cp "$pkg/ios/Tests/MetaGlassesCoreTests/Fixtures/glasses-504x896-7fps.mp4" "$container/tmp/feed.mp4"
+  python3 - "$container/tmp/speech.wav" <<'PY'
+import math, struct, sys, wave
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+    w.writeframes(b"".join(struct.pack("<hh", s, s) for s in (int(8000 * math.sin(i * 2 * math.pi * 220 / 48000)) for i in range(72000))))
+PY
+  SIMCTL_CHILD_GLASSES_SELFTEST_VIDEO="$container/tmp/feed.mp4" \
+  SIMCTL_CHILD_GLASSES_SELFTEST_WAV="$container/tmp/speech.wav" \
+    perl -e 'alarm shift; exec @ARGV' 240 \
+    xcrun simctl launch --console-pty --terminate-running-process "$udid" dev.glasseslive.hostapp -GlassesLiveSelfTest \
+    >"$work/selftest.log" 2>&1 || true
+  result="$(grep -a -o 'GLASSES_SELFTEST_RESULT .*' "$work/selftest.log" | tail -1 | sed 's/^GLASSES_SELFTEST_RESULT //')"
+  if [ -z "$result" ]; then
+    echo "FAIL - self-test printed no result"; tail -40 "$work/selftest.log"; fail=1
+  else
+    echo "$result" | python3 -m json.tool
+    echo "$result" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+checks = [
+    ("self-test completed", r.get("ok") is True),
+    ("mock glasses streamed camera frames", r.get("frameCount", 0) >= 2),
+    ("frames are JPEG", r.get("framesAreJPEG") is True),
+    ("JPEG longest side <= 768 px", 0 < r.get("frameMaxDimension", 0) <= 768),
+    ("frames at <= 2 fps (gap >= 450 ms)", r.get("minFrameGapMs", 0) >= 450),
+    ("HFP route checked before camera: simulator route flagged audio_not_on_glasses", "audio_not_on_glasses" in r.get("events", [])),
+    ("injected WAV flowed through the mic path", r.get("wavChunks", 0) > 0 and r.get("audioChunksFromWav", 0) == r.get("wavChunks")),
+    ("battery/hinge sensor telemetry emitted", {"glasses.battery", "glasses.hinges"} <= set(r.get("sensorKeys", []))),
+    ("folding the glasses stopped the session within 1 s", 0 <= r.get("hingeStopMs", -1) < 1000 and r.get("stateAfterFold") == "idle"),
+]
+bad = 0
+for name, passed in checks:
+    print(("ok   - " if passed else "FAIL - ") + name)
+    bad += 0 if passed else 1
+sys.exit(1 if bad else 0)
+' || fail=1
+  fi
 fi
 exit "$fail"

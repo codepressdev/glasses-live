@@ -88,6 +88,6 @@ enum WavReader {
   /// Converts a parsed file to 16 kHz mono PCM16, the microphone format.
   static func micPCM16(from audio: Audio) throws -> Data {
     let converter = PCMConverter(outputFormat: PCM.int16Format(sampleRate: PCM.micSampleRate))
-    return PCM.data(fromInt16: try converter.convert(audio.buffer))
+    return PCM.data(fromInt16: try converter.convert(audio.buffer, flush: true))
   }
 }

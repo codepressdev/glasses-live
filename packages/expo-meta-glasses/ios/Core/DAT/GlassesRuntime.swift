@@ -149,6 +149,13 @@ final class GlassesRuntime {
     throw GlassesError.invalidArgument("Expected a local file URI, got \(uri).")
   }
 
+  /// Debug simulator self-test hook; does nothing unless launched with `-GlassesLiveSelfTest`.
+  static func runSelfTestIfRequested() {
+    #if DEBUG && canImport(MWDATMockDevice)
+    GlassesSelfTest.runIfRequested()
+    #endif
+  }
+
   static func handleOpenURL(_ url: URL) -> Bool {
     // Only toolkit callbacks carry this query item; leave every other link alone.
     let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
