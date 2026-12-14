@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "lib": ["ES2022", "DOM"],
+    "paths": {
+      "@glasses-live/protocol": ["../../protocol/src/index.ts"],
+      "@glasses-live/core": ["../../core/src/index.ts"]
+    }
+  },
+  "include": ["./**/*.ts", "../src/**/*.ts"]
+}

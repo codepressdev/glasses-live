@@ -18,23 +18,37 @@ glasses.capabilities;
 //   deviceTools: [read_glasses_status, capture_latest_frame_info] }
 
 if (glasses.isAvailable()) {
+  // Typically handed to `new LiveDeviceSession({ adapter: glasses, driver })`
+  // from @glasses-live/core, which does all of the below for you.
   await glasses.connect();
-  glasses.onAudioFrame((f) => {/* 16 kHz mono PCM16 */});
-  glasses.onVideoFrame((f) => {/* JPEG ≤ 768 px, ≤ 2 fps */});
-  glasses.onSensorUpdate((u) => {/* { type: "sensor.update", key, capturedAtMs, data } */});
-  glasses.onEvent((e) => {/* state, audio_not_on_glasses, hinges_closed, error, ... */});
+  glasses.onAudioFrame((f) => {/* { pcm: Int16Array, sampleRate: 16000, capturedAtMs, seq } */});
+  glasses.onVideoFrame((f) => {/* { jpeg, width, height, capturedAtMs }: ≤ 768 px, ≤ 2 fps */});
+  glasses.onSensorUpdate((u) => {/* { key, capturedAtMs, ttlMs?, data } */});
+  glasses.onEvent((e) => {/* connected, disconnected, session.stop.requested, playback.progress, error */});
+  glasses.onGlassesEvent((e) => {/* every native notice: state, started, audio_not_on_glasses, hinges_closed, ... */});
   await glasses.startSession();
-  glasses.pushAudio(replyPcm16At24kHz);
-  const { playedMs } = glasses.flushAudio(); // barge-in
+  glasses.pushAudio({ pcm: replyPcm16At24kHz, sampleRate: 24000, seq: responseSeq });
+  glasses.flushAudio({ seq: responseSeq, reason: "barge_in" });
 }
 ```
 
-The adapter satisfies the structural `LiveDeviceAdapter` contract used by
-`@glasses-live/core` (`id`, `kind`, `label`, `capabilities`, `connect`,
-`disconnect`, `startSession`, `stopSession`, `pushAudio`, `flushAudio`,
-`onAudioFrame`, `onVideoFrame`, `onSensorUpdate`, `onEvent`, `listDeviceTools`,
-`invokeDeviceTool`). The types are declared in `src/types.ts`, so this package
-has no dependency on the core packages.
+The adapter implements `LiveDeviceAdapter` from `@glasses-live/core`. The
+types are mirrored field for field in `src/types.ts`, so this package has no
+dependency on the core packages; `pnpm test:core-conformance` (run in CI)
+type-checks it against `packages/core` and runs it inside the real
+`LiveDeviceSession`: capture gating, reply playback, barge-in with exact
+`playedMs`, hinge-close stop, and both device tools.
+
+How the glasses map onto the contract:
+
+- `session.stop.requested` is emitted when the glasses end the session on
+  their own (hinges closed, stream ended), never for a stop the host asked for.
+- `audio_not_on_glasses` and native failures are reported as
+  `{ type: "error", code, message }`.
+- `playback.progress` reports, per response `seq`, the reply audio actually
+  rendered to the glasses (polled every 50 ms while audio is queued, plus a
+  final value on flush).
+- `invokeDeviceTool` resolves with the tool's result and rejects on failure.
 
 ## Build modes
 
@@ -94,10 +108,11 @@ Nothing touches the mic, camera, Bluetooth or audio session before
 everything immediately (camera first) and drop the last frame.
 
 Mic audio is 16 kHz mono PCM16 in 40 ms chunks. Reply audio is 24 kHz mono
-PCM16 by default (other rates are resampled). `flushAudio()` stops playback at
-once and returns `{ playedMs, droppedMs, flushLatencyMs }`, where `playedMs` is
-the audio actually rendered since the previous flush, for truncating the
-model's transcript to what the user heard.
+PCM16 by default (other rates are resampled on the device). The native player
+counts every sample it hands to the output, so `playedMs` is what the user
+actually heard. `flushAudio()` empties the queue so the next render cycle is
+silent; `flushPlayback()` does the same and returns
+`{ playedMs, droppedMs, flushLatencyMs }`.
 
 ### Sensor keys
 
@@ -129,6 +144,7 @@ sent only when its value changes.
 ```sh
 pnpm install --ignore-workspace
 pnpm typecheck && pnpm test && pnpm build
+pnpm test:core-conformance   # inside this monorepo: against packages/core
 scripts/ci/run-swift-tests.sh                        # macOS: stub-mode Swift tests
 GLASSES_DAT_ENABLED=1 scripts/ci/run-swift-tests.sh  # macOS: toolkit-mode Swift tests
 scripts/ci/build-host-app.sh stub|dat                # macOS: Expo app build + link checks

@@ -1,17 +1,19 @@
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { CAPTURE_LATEST_FRAME_INFO_TOOL, META_GLASSES_DEVICE_TOOLS, READ_GLASSES_STATUS_TOOL } from "./deviceTools";
 import { loadNativeMetaGlassesModule } from "./nativeModule";
-import type { NativeMetaGlassesModule, NativeSubscription } from "./nativeModule";
+import type { NativeDeviceEvent, NativeMetaGlassesModule, NativeSubscription } from "./nativeModule";
+import { PlaybackTracker } from "./playbackTracker";
 import type {
-  DeviceToolResult,
+  AudioChunk,
+  DeviceToolContext,
   DeviceToolSpec,
-  LiveAudioFrame,
+  FlushInfo,
   LiveDeviceAdapter,
-  LiveDeviceCapabilities,
   LiveDeviceEvent,
-  LiveSensorUpdate,
-  LiveVideoFrame,
+  MetaGlassesAudioFrame,
   MetaGlassesBuildInfo,
+  MetaGlassesCapabilities,
+  MetaGlassesEvent,
   MetaGlassesMockAction,
   MetaGlassesPermissionStatus,
   MetaGlassesRegistrationState,
@@ -19,12 +21,17 @@ import type {
   MetaGlassesStartOptions,
   MetaGlassesStartResult,
   MetaGlassesStatus,
+  MetaGlassesVideoFrame,
   PlaybackFlushResult,
+  SensorUpdate,
   Unsubscribe,
 } from "./types";
 
 /** Reply audio sample rate the native player expects by default (protocol v1 downlink). */
 export const DEFAULT_PLAYBACK_SAMPLE_RATE = 24_000;
+
+/** How often `playback.progress` is reported while reply audio is playing. */
+export const PLAYBACK_PROGRESS_INTERVAL_MS = 50;
 
 /** Thrown when the glasses are used in a build without the native module or without the Meta toolkit. */
 export class MetaGlassesUnavailableError extends Error {
@@ -50,6 +57,27 @@ export interface MetaWearablesDeviceAdapterOptions {
 /** The glasses adapter: the generic contract plus Meta-specific setup and debug helpers. */
 export interface MetaWearablesDeviceAdapter extends LiveDeviceAdapter {
   readonly kind: "glasses";
+  readonly capabilities: MetaGlassesCapabilities;
+
+  /** Begin capture. `options` override the adapter's `startOptions` for this session. */
+  startSession(options?: MetaGlassesStartOptions): Promise<void>;
+  stopSession(reason?: string): Promise<void>;
+
+  pushAudio(chunk: AudioChunk): void;
+  /** Barge-in: drops queued reply audio and reports a final `playback.progress`. */
+  flushAudio(info?: FlushInfo): void;
+  /** Same as `flushAudio`, returning what the native player reported. */
+  flushPlayback(): PlaybackFlushResult;
+
+  onAudioFrame(listener: (frame: MetaGlassesAudioFrame) => void): Unsubscribe;
+  onVideoFrame(listener: (frame: MetaGlassesVideoFrame) => void): Unsubscribe;
+  onSensorUpdate(listener: (update: SensorUpdate) => void): Unsubscribe;
+  /** Every native notice (`state`, `started`, `audio_not_on_glasses`, `hinges_closed`, `stream_state`, `error`, …). */
+  onGlassesEvent(listener: (event: MetaGlassesEvent) => void): Unsubscribe;
+
+  listDeviceTools(): DeviceToolSpec[];
+  invokeDeviceTool(name: string, args?: Record<string, unknown>, context?: DeviceToolContext): Promise<unknown>;
+
   /** True only in builds compiled with the Meta toolkit and with the native module linked. */
   isAvailable(): boolean;
   getBuildInfo(): MetaGlassesBuildInfo;
@@ -113,6 +141,19 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function pcmFromBytes(bytes: Uint8Array): Int16Array {
+  // PCM16 little-endian, the byte order of every iOS device.
+  const pcm = new Int16Array(bytes.byteLength >> 1);
+  new Uint8Array(pcm.buffer).set(bytes.subarray(0, pcm.byteLength));
+  return pcm;
+}
+
+function bytesFromPcm(pcm: Int16Array): Uint8Array {
+  return new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+}
+
+const NATIVE_STATES: readonly string[] = ["idle", "starting", "running", "stopping"];
+
 /**
  * Creates the Meta AI glasses `LiveDeviceAdapter`.
  *
@@ -125,17 +166,25 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
   const native: NativeMetaGlassesModule | null =
     options.nativeModule === undefined ? loadNativeMetaGlassesModule() : options.nativeModule;
 
-  const audioListeners = new ListenerSet<LiveAudioFrame>();
-  const videoListeners = new ListenerSet<LiveVideoFrame>();
-  const sensorListeners = new ListenerSet<LiveSensorUpdate>();
+  const audioListeners = new ListenerSet<MetaGlassesAudioFrame>();
+  const videoListeners = new ListenerSet<MetaGlassesVideoFrame>();
+  const sensorListeners = new ListenerSet<SensorUpdate>();
   const eventListeners = new ListenerSet<LiveDeviceEvent>();
+  const glassesListeners = new ListenerSet<MetaGlassesEvent>();
 
   let subscriptions: NativeSubscription[] = [];
   let connected = false;
   let sessionState: MetaGlassesSessionState = "idle";
+  /** Set while this adapter itself is stopping, so a native stop is not echoed back as a device request. */
+  let stoppingLocally = false;
+  /** One `session.stop.requested` per session. */
+  let stopRequested = false;
+
+  const playback = new PlaybackTracker();
+  let progressTimer: ReturnType<typeof setInterval> | null = null;
 
   const deviceTools: DeviceToolSpec[] = META_GLASSES_DEVICE_TOOLS.map((tool) => ({ ...tool }));
-  const capabilities: LiveDeviceCapabilities = Object.freeze({
+  const capabilities: MetaGlassesCapabilities = Object.freeze({
     audioIn: true,
     audioOut: true,
     videoIn: true,
@@ -160,7 +209,97 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
   function setSessionState(next: MetaGlassesSessionState, reason?: string): void {
     if (sessionState === next) return;
     sessionState = next;
-    eventListeners.emit(reason ? { type: "state", state: next, reason } : { type: "state", state: next });
+    glassesListeners.emit(reason ? { type: "state", state: next, reason } : { type: "state", state: next });
+  }
+
+  // --- Reply playback progress ---------------------------------------------
+
+  function reportProgress(playedMs: number): void {
+    for (const progress of playback.progress(playedMs)) {
+      eventListeners.emit({ type: "playback.progress", seq: progress.seq, playedMs: progress.playedMs });
+    }
+  }
+
+  function stopProgressTimer(): void {
+    if (progressTimer !== null) clearInterval(progressTimer);
+    progressTimer = null;
+  }
+
+  function pollPlayback(): void {
+    if (!native) return stopProgressTimer();
+    let playedMs: number;
+    try {
+      playedMs = native.getPlaybackState().playedMs;
+    } catch {
+      return;
+    }
+    reportProgress(playedMs);
+    if (playback.isDrained(playedMs)) stopProgressTimer();
+  }
+
+  function resetPlayback(): void {
+    stopProgressTimer();
+    playback.reset();
+  }
+
+  function flushPlayback(): PlaybackFlushResult {
+    if (!native || !available()) {
+      resetPlayback();
+      return { ...ZERO_FLUSH };
+    }
+    const result = native.flushPlayback();
+    // The native counter is exact up to the flush; report it, then restart.
+    reportProgress(result.playedMs);
+    resetPlayback();
+    return result;
+  }
+
+  // --- Native events -------------------------------------------------------
+
+  function requestStopFromDevice(): void {
+    if (stoppingLocally || stopRequested) return;
+    stopRequested = true;
+    eventListeners.emit({ type: "session.stop.requested" });
+  }
+
+  function handleNativeEvent(event: NativeDeviceEvent): void {
+    switch (event.type) {
+      case "state": {
+        const next = typeof event.state === "string" ? event.state : "";
+        if (!NATIVE_STATES.includes(next)) break;
+        // Already announced by this adapter: do not repeat it.
+        if (next === sessionState) return;
+        const wasActive = sessionState === "running" || sessionState === "starting";
+        sessionState = next as MetaGlassesSessionState;
+        if (next === "idle" || next === "stopping") {
+          resetPlayback();
+          if (wasActive) requestStopFromDevice();
+        }
+        break;
+      }
+      case "hinges_closed":
+        // Native capture is already stopping; ask the host session to stop too.
+        resetPlayback();
+        requestStopFromDevice();
+        break;
+      case "error":
+        eventListeners.emit({
+          type: "error",
+          code: typeof event.code === "string" ? event.code : "glasses_error",
+          message: typeof event.message === "string" ? event.message : "Meta glasses error",
+        });
+        break;
+      case "audio_not_on_glasses":
+        eventListeners.emit({
+          type: "error",
+          code: "audio_not_on_glasses",
+          message: typeof event.message === "string" ? event.message : "Audio is not routed to the glasses.",
+        });
+        break;
+      default:
+        break;
+    }
+    glassesListeners.emit(event);
   }
 
   function subscribe(module: NativeMetaGlassesModule): void {
@@ -170,9 +309,8 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
         // Never forward capture that arrives outside a running session.
         if (sessionState !== "running") return;
         audioListeners.emit({
-          pcm16: base64ToBytes(event.data),
+          pcm: pcmFromBytes(base64ToBytes(event.data)),
           sampleRate: event.sampleRate,
-          channels: 1,
           capturedAtMs: event.capturedAtMs,
           seq: event.seq,
         });
@@ -181,7 +319,6 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
         if (sessionState !== "running") return;
         videoListeners.emit({
           jpeg: base64ToBytes(event.data),
-          mimeType: "image/jpeg",
           width: event.width,
           height: event.height,
           capturedAtMs: event.capturedAtMs,
@@ -189,28 +326,11 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
         });
       }),
       module.addListener("onSensorUpdate", (event) => {
-        const update: LiveSensorUpdate = {
-          type: "sensor.update",
-          key: event.key,
-          capturedAtMs: event.capturedAtMs,
-          data: event.data,
-        };
+        const update: SensorUpdate = { key: event.key, capturedAtMs: event.capturedAtMs, data: event.data };
         if (typeof event.ttlMs === "number") update.ttlMs = event.ttlMs;
         sensorListeners.emit(update);
       }),
-      module.addListener("onDeviceEvent", (event) => {
-        // The native side stops capture on its own (hinges closed, stop
-        // requested, fatal stream error); mirror that here.
-        if (event.type === "state" && typeof event.state === "string") {
-          const next = event.state as MetaGlassesSessionState;
-          if (next === "idle" || next === "starting" || next === "running" || next === "stopping") {
-            // Already announced by this adapter: do not repeat it.
-            if (next === sessionState) return;
-            sessionState = next;
-          }
-        }
-        eventListeners.emit(event);
-      }),
+      module.addListener("onDeviceEvent", handleNativeEvent),
     ];
   }
 
@@ -225,24 +345,18 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
     subscriptions = [];
   }
 
-  async function invokeDeviceTool(name: string, args: Record<string, unknown> = {}): Promise<DeviceToolResult> {
-    if (!native || !available()) {
-      return { ok: false, error: new MetaGlassesUnavailableError().message };
-    }
-    try {
-      switch (name) {
-        case READ_GLASSES_STATUS_TOOL:
-          return { ok: true, result: await native.readGlassesStatus() };
-        case CAPTURE_LATEST_FRAME_INFO_TOOL: {
-          const info = await native.captureLatestFrameInfo(args.includeImage === true);
-          if (!info) return { ok: false, error: "No camera frame has been received yet." };
-          return { ok: true, result: info };
-        }
-        default:
-          return { ok: false, error: `Unknown device tool: ${name}` };
+  async function invokeDeviceTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    const module = requireNative();
+    switch (name) {
+      case READ_GLASSES_STATUS_TOOL:
+        return module.readGlassesStatus();
+      case CAPTURE_LATEST_FRAME_INFO_TOOL: {
+        const info = await module.captureLatestFrameInfo(args.includeImage === true);
+        if (!info) throw new Error("No camera frame has been received yet.");
+        return info;
       }
-    } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      default:
+        throw new Error(`Unknown device tool: ${name}`);
     }
   }
 
@@ -269,8 +383,12 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       const module = requireNative();
       await module.configure();
       subscribe(module);
-      connected = true;
-      eventListeners.emit({ type: "connected", registrationState: await module.getRegistrationState() });
+      const registrationState = await module.getRegistrationState();
+      if (!connected) {
+        connected = true;
+        eventListeners.emit({ type: "connected" });
+      }
+      glassesListeners.emit({ type: "connected", registrationState });
     },
 
     async disconnect(): Promise<void> {
@@ -279,6 +397,7 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       if (connected) {
         connected = false;
         eventListeners.emit({ type: "disconnected" });
+        glassesListeners.emit({ type: "disconnected" });
       }
     },
 
@@ -286,6 +405,8 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       const module = requireNative();
       if (sessionState === "running" || sessionState === "starting") return;
       subscribe(module);
+      resetPlayback();
+      stopRequested = false;
       setSessionState("starting");
       let result: MetaGlassesStartResult;
       try {
@@ -294,34 +415,45 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
         setSessionState("idle", "start_failed");
         throw error;
       }
+      // The glasses may have been folded while starting.
+      if ((sessionState as MetaGlassesSessionState) !== "starting") throw new Error("The glasses session ended while starting.");
       setSessionState("running");
-      eventListeners.emit({ type: "started", ...result });
+      glassesListeners.emit({ type: "started", ...result });
     },
 
     async stopSession(reason = "requested"): Promise<void> {
+      resetPlayback();
       if (!native || sessionState === "idle") return;
+      stoppingLocally = true;
       setSessionState("stopping", reason);
       try {
         await native.stop(reason);
       } finally {
+        stoppingLocally = false;
         setSessionState("idle", reason);
       }
     },
 
-    pushAudio(pcm16: Uint8Array, sampleRate: number = DEFAULT_PLAYBACK_SAMPLE_RATE): void {
-      if (!native || sessionState !== "running" || pcm16.byteLength === 0) return;
-      native.pushAudio(bytesToBase64(pcm16), sampleRate);
+    pushAudio(chunk: AudioChunk): void {
+      if (!native || sessionState !== "running" || chunk.pcm.length === 0 || !(chunk.sampleRate > 0)) return;
+      native.pushAudio(bytesToBase64(bytesFromPcm(chunk.pcm)), chunk.sampleRate);
+      playback.push(chunk.seq, (chunk.pcm.length / chunk.sampleRate) * 1000);
+      if (progressTimer === null) progressTimer = setInterval(pollPlayback, PLAYBACK_PROGRESS_INTERVAL_MS);
     },
 
-    flushAudio(): PlaybackFlushResult {
-      if (!native || !available()) return { ...ZERO_FLUSH };
-      return native.flushPlayback();
+    flushAudio(_info?: FlushInfo): void {
+      // The native player keeps one FIFO queue, so a flush drops everything
+      // queued (any older response was already superseded by the newest).
+      flushPlayback();
     },
+
+    flushPlayback,
 
     onAudioFrame: (listener) => audioListeners.add(listener),
     onVideoFrame: (listener) => videoListeners.add(listener),
     onSensorUpdate: (listener) => sensorListeners.add(listener),
     onEvent: (listener) => eventListeners.add(listener),
+    onGlassesEvent: (listener) => glassesListeners.add(listener),
 
     listDeviceTools: () => deviceTools.map((tool) => ({ ...tool })),
     invokeDeviceTool,

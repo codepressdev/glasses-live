@@ -1,17 +1,36 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("expo-modules-core", () => ({ requireOptionalNativeModule: () => null }));
 
-import { createMetaWearablesDeviceAdapter } from "../adapter";
+import { createMetaWearablesDeviceAdapter, PLAYBACK_PROGRESS_INTERVAL_MS } from "../adapter";
 import { bytesToBase64 } from "../base64";
-import type { LiveAudioFrame, LiveDeviceAdapter, LiveDeviceEvent, LiveSensorUpdate, LiveVideoFrame } from "../types";
+import type {
+  AudioFrame,
+  LiveDeviceAdapter,
+  LiveDeviceEvent,
+  MetaGlassesEvent,
+  SensorUpdate,
+  VideoFrame,
+} from "../types";
 import { createFakeNative, SAMPLE_STATUS } from "./fakeNative";
 
 function setup() {
   const native = createFakeNative();
   const adapter = createMetaWearablesDeviceAdapter({ nativeModule: native, startOptions: { jpegMaxFps: 1 } });
-  return { native, adapter };
+  const events: LiveDeviceEvent[] = [];
+  const glassesEvents: MetaGlassesEvent[] = [];
+  adapter.onEvent((e) => events.push(e));
+  adapter.onGlassesEvent((e) => glassesEvents.push(e));
+  return { native, adapter, events, glassesEvents };
 }
+
+function pcmBase64(samples: number[]): string {
+  return bytesToBase64(new Uint8Array(new Int16Array(samples).buffer));
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("LiveDeviceAdapter conformance", () => {
   it("declares glasses capabilities with both device tools", () => {
@@ -21,119 +40,191 @@ describe("LiveDeviceAdapter conformance", () => {
     expect(generic.kind).toBe("glasses");
     expect(generic.id).toBe("meta-glasses");
     expect(generic.capabilities).toMatchObject({ audioIn: true, audioOut: true, videoIn: true, sensorIn: true });
-    expect(generic.capabilities.deviceTools.map((t) => t.name)).toEqual(["read_glasses_status", "capture_latest_frame_info"]);
-    expect(generic.listDeviceTools()).toEqual(generic.capabilities.deviceTools);
-    for (const tool of generic.listDeviceTools()) {
+    expect(adapter.capabilities.deviceTools.map((t) => t.name)).toEqual(["read_glasses_status", "capture_latest_frame_info"]);
+    expect(adapter.listDeviceTools()).toEqual(adapter.capabilities.deviceTools);
+    for (const tool of adapter.listDeviceTools()) {
       expect(tool.description.length).toBeGreaterThan(20);
       expect(tool.parameters).toMatchObject({ type: "object" });
     }
   });
 
   it("does nothing native before startSession()", async () => {
-    const { native, adapter } = setup();
-    adapter.pushAudio(new Uint8Array([1, 2, 3, 4]));
+    const { native, adapter, events } = setup();
+    adapter.pushAudio({ pcm: new Int16Array([1, 2]), sampleRate: 24000, seq: 1 });
     expect(native.calls).toEqual([]);
     await adapter.connect();
     expect(native.calls.map((c) => c.method)).toEqual(["configure"]);
+    expect(events).toEqual([{ type: "connected" }]);
   });
 
-  it("starts with merged options and reports state transitions", async () => {
-    const { native, adapter } = setup();
-    const events: LiveDeviceEvent[] = [];
-    adapter.onEvent((e) => events.push(e));
+  it("starts with merged options and reports state transitions as glasses events", async () => {
+    const { native, adapter, events, glassesEvents } = setup();
     await adapter.startSession({ jpegMaxDimension: 512 });
     expect(native.calls.find((c) => c.method === "start")?.args[0]).toEqual({ jpegMaxFps: 1, jpegMaxDimension: 512 });
     expect(adapter.getSessionState()).toBe("running");
-    expect(events.filter((e) => e.type === "state").map((e) => e.state)).toEqual(["starting", "running"]);
-    expect(events.find((e) => e.type === "started")).toMatchObject({ hfpLeadMs: 2000, videoStarted: true });
+    expect(glassesEvents.filter((e) => e.type === "state").map((e) => e.state)).toEqual(["starting", "running"]);
+    expect(glassesEvents.find((e) => e.type === "started")).toMatchObject({ hfpLeadMs: 2000, videoStarted: true });
+    // Nothing a host session would misread.
+    expect(events).toEqual([]);
   });
 
-  it("drops capture events outside a running session and decodes them inside", async () => {
+  it("drops capture outside a running session and decodes it inside", async () => {
     const { native, adapter } = setup();
-    const audio: LiveAudioFrame[] = [];
-    const video: LiveVideoFrame[] = [];
+    const audio: AudioFrame[] = [];
+    const video: VideoFrame[] = [];
     adapter.onAudioFrame((f) => audio.push(f));
     adapter.onVideoFrame((f) => video.push(f));
     await adapter.connect();
-    native.emit("onAudioChunk", { data: bytesToBase64(new Uint8Array([9, 9])), sampleRate: 16000, capturedAtMs: 1, seq: 0 });
+    native.emit("onAudioChunk", { data: pcmBase64([9]), sampleRate: 16000, capturedAtMs: 1, seq: 0 });
     expect(audio).toHaveLength(0);
 
     await adapter.startSession();
-    native.emit("onAudioChunk", { data: bytesToBase64(new Uint8Array([1, 0, 2, 0])), sampleRate: 16000, capturedAtMs: 5, seq: 1 });
+    native.emit("onAudioChunk", { data: pcmBase64([1, -2, 32767]), sampleRate: 16000, capturedAtMs: 5, seq: 1 });
     native.emit("onVideoFrame", { data: bytesToBase64(new Uint8Array([0xff, 0xd8, 0xff])), width: 432, height: 768, capturedAtMs: 6, seq: 1 });
-    expect(audio).toEqual([{ pcm16: new Uint8Array([1, 0, 2, 0]), sampleRate: 16000, channels: 1, capturedAtMs: 5, seq: 1 }]);
-    expect(video[0]).toMatchObject({ mimeType: "image/jpeg", width: 432, height: 768, seq: 1 });
+    expect(audio).toEqual([{ pcm: new Int16Array([1, -2, 32767]), sampleRate: 16000, capturedAtMs: 5, seq: 1 }]);
+    expect(video[0]).toMatchObject({ width: 432, height: 768, capturedAtMs: 6, seq: 1 });
     expect(Array.from(video[0]!.jpeg)).toEqual([0xff, 0xd8, 0xff]);
 
     await adapter.stopSession();
-    native.emit("onAudioChunk", { data: bytesToBase64(new Uint8Array([7, 7])), sampleRate: 16000, capturedAtMs: 9, seq: 2 });
+    native.emit("onAudioChunk", { data: pcmBase64([7]), sampleRate: 16000, capturedAtMs: 9, seq: 2 });
     expect(audio).toHaveLength(1);
     expect(native.calls.find((c) => c.method === "stop")?.args[0]).toBe("requested");
   });
 
-  it("emits sensor telemetry as protocol sensor.update messages", async () => {
+  it("emits sensor telemetry as protocol sensor.update fields", async () => {
     const { native, adapter } = setup();
-    const updates: LiveSensorUpdate[] = [];
+    const updates: SensorUpdate[] = [];
     adapter.onSensorUpdate((u) => updates.push(u));
     await adapter.connect();
     native.emit("onSensorUpdate", { key: "glasses.battery", capturedAtMs: 10, data: { level: 41, charging: "notCharging" } });
     native.emit("onSensorUpdate", { key: "glasses.hinges", capturedAtMs: 11, ttlMs: 60000, data: { state: "closed" } });
     expect(updates).toEqual([
-      { type: "sensor.update", key: "glasses.battery", capturedAtMs: 10, data: { level: 41, charging: "notCharging" } },
-      { type: "sensor.update", key: "glasses.hinges", capturedAtMs: 11, ttlMs: 60000, data: { state: "closed" } },
+      { key: "glasses.battery", capturedAtMs: 10, data: { level: 41, charging: "notCharging" } },
+      { key: "glasses.hinges", capturedAtMs: 11, ttlMs: 60000, data: { state: "closed" } },
     ]);
   });
 
-  it("follows a native stop when the hinges close", async () => {
-    const { native, adapter } = setup();
-    const events: LiveDeviceEvent[] = [];
-    const audio: LiveAudioFrame[] = [];
-    adapter.onEvent((e) => events.push(e));
+  it("asks the host to stop once when the hinges close, and drops capture after", async () => {
+    const { native, adapter, events, glassesEvents } = setup();
+    const audio: AudioFrame[] = [];
     adapter.onAudioFrame((f) => audio.push(f));
     await adapter.startSession();
     native.emit("onDeviceEvent", { type: "hinges_closed" });
     native.emit("onDeviceEvent", { type: "state", state: "idle", reason: "hinges_closed" });
     expect(adapter.getSessionState()).toBe("idle");
-    native.emit("onAudioChunk", { data: bytesToBase64(new Uint8Array([1, 1])), sampleRate: 16000, capturedAtMs: 1, seq: 3 });
+    native.emit("onAudioChunk", { data: pcmBase64([1]), sampleRate: 16000, capturedAtMs: 1, seq: 3 });
     expect(audio).toHaveLength(0);
-    expect(events.map((e) => e.type)).toContain("hinges_closed");
-    expect(events.at(-1)).toEqual({ type: "state", state: "idle", reason: "hinges_closed" });
+    expect(events).toEqual([{ type: "session.stop.requested" }]);
+    expect(glassesEvents.map((e) => e.type)).toContain("hinges_closed");
+    expect(glassesEvents.at(-1)).toEqual({ type: "state", state: "idle", reason: "hinges_closed" });
+    // The host's follow-up stop is a no-op on an idle session.
+    await adapter.stopSession();
+    expect(native.calls.filter((c) => c.method === "stop")).toHaveLength(0);
   });
 
-  it("executes read_glasses_status and capture_latest_frame_info", async () => {
+  it("does not echo its own stop back as a device request", async () => {
+    const { native, adapter, events } = setup();
+    await adapter.startSession();
+    native.stop = async (reason) => {
+      native.emit("onDeviceEvent", { type: "state", state: "stopping", reason });
+      native.emit("onDeviceEvent", { type: "state", state: "idle", reason });
+    };
+    await adapter.stopSession("user");
+    expect(events).toEqual([]);
+  });
+
+  it("maps native errors and a misrouted audio path to device errors", async () => {
+    const { native, adapter, events } = setup();
+    await adapter.startSession();
+    native.emit("onDeviceEvent", { type: "audio_not_on_glasses", message: "Audio is Speaker instead of the glasses." });
+    native.emit("onDeviceEvent", { type: "error", code: "camera_stream_failed", message: "stream died" });
+    native.emit("onDeviceEvent", { type: "stream_state", state: "streaming" });
+    expect(events).toEqual([
+      { type: "error", code: "audio_not_on_glasses", message: "Audio is Speaker instead of the glasses." },
+      { type: "error", code: "camera_stream_failed", message: "stream died" },
+    ]);
+  });
+
+  it("runs read_glasses_status and capture_latest_frame_info, rejecting on failure", async () => {
     const { native, adapter } = setup();
-    await expect(adapter.invokeDeviceTool("read_glasses_status")).resolves.toEqual({ ok: true, result: SAMPLE_STATUS });
+    await expect(adapter.invokeDeviceTool("read_glasses_status")).resolves.toEqual(SAMPLE_STATUS);
     await expect(adapter.invokeDeviceTool("capture_latest_frame_info", { includeImage: true })).resolves.toMatchObject({
-      ok: true,
-      result: { width: 432, height: 768 },
+      width: 432,
+      height: 768,
     });
     expect(native.calls.find((c) => c.method === "captureLatestFrameInfo")?.args).toEqual([true]);
-    await expect(adapter.invokeDeviceTool("self_destruct")).resolves.toEqual({ ok: false, error: "Unknown device tool: self_destruct" });
-  });
+    await expect(adapter.invokeDeviceTool("self_destruct")).rejects.toThrow("Unknown device tool: self_destruct");
 
-  it("turns native tool failures into tool errors", async () => {
-    const native = createFakeNative();
     native.readGlassesStatus = async () => {
       throw new Error("glasses asleep");
     };
     native.captureLatestFrameInfo = async () => null;
-    const adapter = createMetaWearablesDeviceAdapter({ nativeModule: native });
-    await expect(adapter.invokeDeviceTool("read_glasses_status")).resolves.toEqual({ ok: false, error: "glasses asleep" });
-    await expect(adapter.invokeDeviceTool("capture_latest_frame_info")).resolves.toMatchObject({ ok: false });
+    await expect(adapter.invokeDeviceTool("read_glasses_status")).rejects.toThrow("glasses asleep");
+    await expect(adapter.invokeDeviceTool("capture_latest_frame_info")).rejects.toThrow(/No camera frame/);
   });
 
-  it("pushes reply audio as base64 PCM16 and flushes with playedMs", async () => {
+  it("pushes reply audio as base64 PCM16 at the chunk's rate", async () => {
     const { native, adapter } = setup();
     await adapter.startSession();
-    adapter.pushAudio(new Uint8Array([1, 2, 3, 4]));
-    adapter.pushAudio(new Uint8Array([5, 6]), 16000);
-    adapter.pushAudio(new Uint8Array());
-    const pushes = native.calls.filter((c) => c.method === "pushAudio");
-    expect(pushes.map((c) => c.args)).toEqual([
+    adapter.pushAudio({ pcm: new Int16Array([0x0201, 0x0403]), sampleRate: 24000, seq: 1 });
+    adapter.pushAudio({ pcm: new Int16Array([0x0605]), sampleRate: 16000, seq: 1 });
+    adapter.pushAudio({ pcm: new Int16Array(), sampleRate: 24000, seq: 1 });
+    // A view into a larger buffer sends only its own samples.
+    adapter.pushAudio({ pcm: new Int16Array([9, 0x0807, 9]).subarray(1, 2), sampleRate: 24000, seq: 2 });
+    expect(native.calls.filter((c) => c.method === "pushAudio").map((c) => c.args)).toEqual([
       ["AQIDBA==", 24000],
       ["BQY=", 16000],
+      ["Bwg=", 24000],
     ]);
-    expect(adapter.flushAudio()).toEqual({ playedMs: 1234, droppedMs: 560, flushLatencyMs: 3 });
+    await adapter.stopSession();
+  });
+
+  it("reports exact playback.progress per response and a final value on flush", async () => {
+    vi.useFakeTimers();
+    const { native, adapter, events } = setup();
+    let playedMs = 0;
+    native.getPlaybackState = () => ({ playedMs, queuedMs: 0, playing: true });
+    native.flushPlayback = () => ({ playedMs, droppedMs: 0, flushLatencyMs: 1 });
+    await adapter.startSession();
+
+    adapter.pushAudio({ pcm: new Int16Array(4800), sampleRate: 24000, seq: 1 }); // 200 ms
+    adapter.pushAudio({ pcm: new Int16Array(2400), sampleRate: 24000, seq: 2 }); // 100 ms
+    adapter.pushAudio({ pcm: new Int16Array(4800), sampleRate: 24000, seq: 2 }); // 200 ms
+    playedMs = 150;
+    vi.advanceTimersByTime(PLAYBACK_PROGRESS_INTERVAL_MS);
+    playedMs = 260;
+    vi.advanceTimersByTime(PLAYBACK_PROGRESS_INTERVAL_MS);
+    vi.advanceTimersByTime(PLAYBACK_PROGRESS_INTERVAL_MS); // unchanged: no repeat
+    playedMs = 275;
+    adapter.flushAudio({ seq: 2, reason: "barge_in" });
+
+    expect(events).toEqual([
+      { type: "playback.progress", seq: 1, playedMs: 150 },
+      { type: "playback.progress", seq: 1, playedMs: 200 },
+      { type: "playback.progress", seq: 2, playedMs: 60 },
+      { type: "playback.progress", seq: 2, playedMs: 75 },
+    ]);
+    // Polling stops after a flush.
+    playedMs = 999;
+    vi.advanceTimersByTime(10 * PLAYBACK_PROGRESS_INTERVAL_MS);
+    expect(events).toHaveLength(4);
+    await adapter.stopSession();
+  });
+
+  it("stops polling once everything queued has played", async () => {
+    vi.useFakeTimers();
+    const { native, adapter, events } = setup();
+    let polls = 0;
+    native.getPlaybackState = () => {
+      polls++;
+      return { playedMs: 100, queuedMs: 0, playing: false };
+    };
+    await adapter.startSession();
+    adapter.pushAudio({ pcm: new Int16Array(2400), sampleRate: 24000, seq: 7 });
+    vi.advanceTimersByTime(20 * PLAYBACK_PROGRESS_INTERVAL_MS);
+    expect(polls).toBe(1);
+    expect(events).toEqual([{ type: "playback.progress", seq: 7, playedMs: 100 }]);
+    await adapter.stopSession();
   });
 
   it("resets to idle when native start fails", async () => {
@@ -147,13 +238,14 @@ describe("LiveDeviceAdapter conformance", () => {
   });
 
   it("removes native listeners on disconnect", async () => {
-    const { native, adapter } = setup();
+    const { native, adapter, events } = setup();
     await adapter.connect();
     expect(native.listenerCount()).toBe(4);
     await adapter.startSession();
     await adapter.disconnect();
     expect(native.listenerCount()).toBe(0);
     expect(native.calls.map((c) => c.method)).toContain("stop");
+    expect(events).toEqual([{ type: "connected" }, { type: "disconnected" }]);
   });
 
   it("isolates a throwing listener", async () => {

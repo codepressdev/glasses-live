@@ -37,7 +37,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "test:core-conformance": "tsc -p conformance/tsconfig.json && vitest run --config conformance/vitest.config.ts"
   },
   "peerDependencies": {
     "expo": "*",

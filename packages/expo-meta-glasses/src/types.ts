@@ -1,12 +1,15 @@
 /**
  * Structural types for the live-device contract.
  *
- * These mirror the `LiveDeviceAdapter` contract of `@glasses-live/core` and the
- * protocol-v1 shapes of `@glasses-live/protocol` (device capabilities,
- * `sensor.update`, device tool specs and results). They are declared here,
- * structurally, so this package has no runtime or type dependency on those
- * packages: any object that satisfies these interfaces also satisfies theirs.
+ * These mirror `LiveDeviceAdapter` and its data types from `@glasses-live/core`
+ * (and `DeviceCapabilities`, `DeviceToolSpec`, `LiveDeviceKind` from
+ * `@glasses-live/protocol`) field for field. They are declared here so this
+ * package has no runtime or type dependency on those packages; the
+ * `core-conformance` check in CI type-checks and runs this adapter against the
+ * real `LiveDeviceSession` to keep them in step.
  */
+
+export type Unsubscribe = () => void;
 
 /** What kind of hardware an adapter drives. */
 export type LiveDeviceKind = "glasses" | "audio" | "camera" | "robot" | "sensor" | "phone" | "other";
@@ -20,53 +23,123 @@ export interface DeviceToolSpec {
 }
 
 /** What a device can do. Hosts gate audio, video, sensors and tools on this. */
-export interface LiveDeviceCapabilities {
+export interface DeviceCapabilities {
   audioIn: boolean;
   audioOut: boolean;
   videoIn: boolean;
   sensorIn: boolean;
-  deviceTools: DeviceToolSpec[];
+  deviceTools?: DeviceToolSpec[];
 }
 
-/** One chunk of microphone audio: PCM16 little-endian, mono. */
-export interface LiveAudioFrame {
-  pcm16: Uint8Array;
+/** Microphone audio from the device: PCM16 mono (16 kHz from these glasses). */
+export interface AudioFrame {
+  pcm: Int16Array;
   sampleRate: number;
-  channels: 1;
-  capturedAtMs: number;
-  seq: number;
+  capturedAtMs?: number;
 }
 
-/** One camera frame, already sampled and JPEG-encoded on the device side. */
-export interface LiveVideoFrame {
+/** A JPEG camera frame. `capturedAtMs` is Unix epoch milliseconds. */
+export interface VideoFrame {
   jpeg: Uint8Array;
-  mimeType: "image/jpeg";
-  width: number;
-  height: number;
   capturedAtMs: number;
-  seq: number;
+  width?: number;
+  height?: number;
 }
 
-/** Same shape as protocol v1 `sensor.update`. */
-export interface LiveSensorUpdate {
-  type: "sensor.update";
+/** Same fields as protocol v1 `sensor.update`. */
+export interface SensorUpdate {
   key: string;
   capturedAtMs: number;
   ttlMs?: number;
   data: Record<string, unknown>;
 }
 
-/** Any lifecycle, routing or error notice from a device. */
-export interface LiveDeviceEvent {
-  type: string;
-  [key: string]: unknown;
+/** Reply audio for the device speaker: PCM16 mono (24 kHz by convention), tagged with its response sequence. */
+export interface AudioChunk {
+  pcm: Int16Array;
+  sampleRate: number;
+  seq: number;
 }
 
-/** Result of running an on-device tool (protocol v1 `device.tool_result` without `callId`). */
-export interface DeviceToolResult {
-  ok: boolean;
-  result?: unknown;
-  error?: string;
+export interface FlushInfo {
+  /** Response sequence being flushed; omitted means everything queued. */
+  seq?: number;
+  reason: "barge_in" | "interrupt" | "stop";
+}
+
+/** Events every live device reports to its host session. */
+export type LiveDeviceEvent =
+  | { type: "connected" }
+  | { type: "disconnected"; reason?: string }
+  /** The device asked to start or stop (for these glasses: hinges closed or the stream ended). */
+  | { type: "session.start.requested" }
+  | { type: "session.stop.requested" }
+  /** How much of response `seq` has actually been played on the glasses speaker. */
+  | { type: "playback.progress"; seq: number; playedMs: number }
+  /** Explicit interrupt control on the device. */
+  | { type: "interrupt" }
+  | { type: "error"; code: string; message: string };
+
+export interface DeviceToolContext {
+  callId: string;
+  signal: AbortSignal;
+}
+
+/**
+ * The adapter contract every live device implements. Identical in shape to
+ * `LiveDeviceAdapter` from `@glasses-live/core` (minus the optional `notify`,
+ * which this adapter does not use).
+ */
+export interface LiveDeviceAdapter {
+  readonly id: string;
+  readonly kind: LiveDeviceKind;
+  readonly label: string;
+  readonly capabilities: DeviceCapabilities;
+
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  /** Begin capture. Nothing may be captured before this resolves. */
+  startSession(): Promise<void>;
+  /** Stop capture and playback. */
+  stopSession(): Promise<void>;
+
+  /** Queue reply audio on the device speaker. */
+  pushAudio?(chunk: AudioChunk): void;
+  /** Drop queued and playing reply audio immediately. */
+  flushAudio?(info?: FlushInfo): void;
+
+  onAudioFrame?(listener: (frame: AudioFrame) => void): Unsubscribe;
+  onVideoFrame?(listener: (frame: VideoFrame) => void): Unsubscribe;
+  onSensorUpdate?(listener: (update: SensorUpdate) => void): Unsubscribe;
+  onEvent(listener: (event: LiveDeviceEvent) => void): Unsubscribe;
+
+  listDeviceTools?(): DeviceToolSpec[];
+  /** Resolves with the tool's result; rejects when the tool fails. */
+  invokeDeviceTool?(name: string, args: Record<string, unknown>, context: DeviceToolContext): Promise<unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// What this adapter adds on top of the generic shapes
+// ---------------------------------------------------------------------------
+
+/** Microphone chunk from the glasses: always 16 kHz mono PCM16, with a sequence number. */
+export interface MetaGlassesAudioFrame extends AudioFrame {
+  capturedAtMs: number;
+  seq: number;
+}
+
+/** JPEG frame from the glasses camera (≤768 px longest side, ≤2 fps). */
+export interface MetaGlassesVideoFrame extends VideoFrame {
+  width: number;
+  height: number;
+  seq: number;
+}
+
+/** Everything the glasses module reports: lifecycle, routing, stream state and errors. */
+export interface MetaGlassesEvent {
+  /** e.g. `state`, `started`, `audio_not_on_glasses`, `audio_on_glasses`, `hinges_closed`, `stream_state`, `error`. */
+  type: string;
+  [key: string]: unknown;
 }
 
 /** What a barge-in flush reports back: how much reply audio the user actually heard. */
@@ -79,45 +152,11 @@ export interface PlaybackFlushResult {
   flushLatencyMs: number;
 }
 
-export type Unsubscribe = () => void;
-
-/** Options a host may pass when starting a capture session. Every field is optional. */
-export interface LiveSessionStartOptions {
-  [key: string]: unknown;
+/** Glasses capabilities: always all four, plus both device tools. */
+export interface MetaGlassesCapabilities extends DeviceCapabilities {
+  deviceTools: DeviceToolSpec[];
 }
 
-/**
- * The adapter contract every live device implements: native SDK peripherals
- * (like this module) and network devices alike.
- */
-export interface LiveDeviceAdapter {
-  readonly id: string;
-  readonly kind: LiveDeviceKind;
-  readonly label: string;
-  readonly capabilities: LiveDeviceCapabilities;
-
-  connect(): Promise<void>;
-  disconnect(): Promise<void>;
-  startSession(options?: LiveSessionStartOptions): Promise<void>;
-  stopSession(reason?: string): Promise<void>;
-
-  /** Queue reply audio for playback on the device: PCM16 LE mono. */
-  pushAudio(pcm16: Uint8Array, sampleRate?: number): void;
-  /** Stop reply audio now (barge-in) and report how much was heard. */
-  flushAudio(): PlaybackFlushResult;
-
-  onAudioFrame(listener: (frame: LiveAudioFrame) => void): Unsubscribe;
-  onVideoFrame(listener: (frame: LiveVideoFrame) => void): Unsubscribe;
-  onSensorUpdate(listener: (update: LiveSensorUpdate) => void): Unsubscribe;
-  onEvent(listener: (event: LiveDeviceEvent) => void): Unsubscribe;
-
-  listDeviceTools(): DeviceToolSpec[];
-  invokeDeviceTool(name: string, args?: Record<string, unknown>): Promise<DeviceToolResult>;
-}
-
-// ---------------------------------------------------------------------------
-// Meta glasses specifics
-// ---------------------------------------------------------------------------
 
 export type MetaGlassesSessionState = "idle" | "starting" | "running" | "stopping";
 
@@ -130,7 +169,7 @@ export type MetaGlassesResolution = "low" | "medium" | "high";
 /** Camera frame rates the toolkit accepts. */
 export type MetaGlassesStreamFrameRate = 2 | 7 | 15 | 24 | 30;
 
-export interface MetaGlassesStartOptions extends LiveSessionStartOptions {
+export interface MetaGlassesStartOptions {
   /** Stream camera frames. Default `true`. */
   video?: boolean;
   /** Glasses stream resolution. Default `"medium"` (504×896). */

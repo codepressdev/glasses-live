@@ -24,15 +24,14 @@ describe("JS import with the native module absent", () => {
     const adapter = mod.createMetaWearablesDeviceAdapter();
     await expect(adapter.connect()).rejects.toBeInstanceOf(mod.MetaGlassesUnavailableError);
     await expect(adapter.startSession()).rejects.toMatchObject({ code: "glasses_unavailable" });
-    expect(() => adapter.pushAudio(new Uint8Array([1, 2]))).not.toThrow();
-    expect(adapter.flushAudio()).toEqual({ playedMs: 0, droppedMs: 0, flushLatencyMs: 0 });
+    expect(() => adapter.pushAudio({ pcm: new Int16Array([1, 2]), sampleRate: 24000, seq: 1 })).not.toThrow();
+    expect(() => adapter.flushAudio({ reason: "barge_in" })).not.toThrow();
+    expect(adapter.flushPlayback()).toEqual({ playedMs: 0, droppedMs: 0, flushLatencyMs: 0 });
     await expect(adapter.stopSession()).resolves.toBeUndefined();
     await expect(adapter.disconnect()).resolves.toBeUndefined();
     await expect(adapter.getRegistrationState()).resolves.toBe("unavailable");
     await expect(adapter.handleUrl("app://x")).resolves.toBe(false);
-    const result = await adapter.invokeDeviceTool("read_glasses_status");
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/not available/);
+    await expect(adapter.invokeDeviceTool("read_glasses_status")).rejects.toThrow(/not available/);
   });
 
   it("treats a stub-compiled native module (isAvailable() === false) as unavailable", async () => {

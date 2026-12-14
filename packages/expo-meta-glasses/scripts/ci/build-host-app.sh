@@ -107,16 +107,17 @@ binaries=("$binary")
 linked="$(for b in "${binaries[@]}"; do otool -L "$b" | tail -n +2; done)"
 embedded="$(ls "$bundle/Frameworks" 2>/dev/null || true)"
 symbols="$(for b in "${binaries[@]}"; do nm -m "$b" 2>/dev/null; done | grep -c 'MWDAT' || true)"
-app_symbols="$(for b in "${binaries[@]}"; do nm "$b" 2>/dev/null; done)"
+app_symbols="$(for b in "${binaries[@]}"; do nm "$b" 2>/dev/null; done | xcrun swift-demangle)"
 echo "inspected: ${binaries[*]}"
 echo "embedded frameworks: $(echo $embedded)"
 echo "MWDAT symbol references in app binaries: $symbols"
 
-check "ExpoMetaGlasses module compiled into the app" "echo \"\$app_symbols\" | grep -q ExpoMetaGlassesModule"
+# Here-string, not a pipe: grep -q exits early and pipefail would report the echo's SIGPIPE.
+check "ExpoMetaGlasses module compiled into the app" "grep -q -F ExpoMetaGlassesModule <<<\"\$app_symbols\""
 
 if [ "$mode" = stub ]; then
-  check "no MWDAT framework embedded" "! echo \"$embedded\" | grep -q MWDAT"
-  check "no MWDAT framework linked" "! echo \"$linked\" | grep -q MWDAT"
+  check "no MWDAT framework embedded" "! grep -q MWDAT <<<\"\$embedded\""
+  check "no MWDAT framework linked" "! grep -q MWDAT <<<\"\$linked\""
   check "zero MWDAT symbols in the app binaries" "[ \"$symbols\" = 0 ]"
   check "no MWDAT pod in Podfile.lock" "! grep -q MWDAT ios/Podfile.lock"
   check "ExpoMetaGlasses pod vendors no framework" "! grep -q vendored_frameworks 'ios/Pods/Local Podspecs/ExpoMetaGlasses.podspec.json'"
@@ -125,9 +126,9 @@ if [ "$mode" = stub ]; then
   check "entitlements identical to the app without this package" "diff -u \"$work/baseline.entitlements\" \"$work/app.entitlements\""
 else
   for f in MWDATCore MWDATCamera MWDATMockDevice; do
-    check "$f.framework embedded" "echo \"$embedded\" | grep -q '^$f.framework$'"
+    check "$f.framework embedded" "grep -q '^$f.framework$' <<<\"\$embedded\""
   done
-  check "MWDATCore linked" "echo \"$linked\" | grep -q MWDATCore"
+  check "MWDATCore linked" "grep -q MWDATCore <<<\"\$linked\""
   check "Info.plist has the MWDAT configuration" "/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' \"$work/Info.plist\" | grep -q glasseshost"
   check "Info.plist opts out of toolkit analytics" "[ \"\$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:Analytics:OptOut' \"$work/Info.plist\")\" = true ]"
   check "Bluetooth usage string present" "/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' \"$work/Info.plist\" >/dev/null"

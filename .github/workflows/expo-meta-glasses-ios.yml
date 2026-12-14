@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - "packages/expo-meta-glasses/**"
+      - "packages/core/src/**"
+      - "packages/protocol/src/**"
       - ".github/workflows/expo-meta-glasses-ios.yml"
   pull_request:
     paths:
       - "packages/expo-meta-glasses/**"
+      - "packages/core/src/**"
+      - "packages/protocol/src/**"
       - ".github/workflows/expo-meta-glasses-ios.yml"
   workflow_dispatch:
 
@@ -24,6 +28,23 @@ defaults:
     working-directory: packages/expo-meta-glasses
 
 jobs:
+  core-conformance:
+    name: Conformance with @glasses-live/core
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install JS dependencies
+        run: pnpm install --ignore-workspace --frozen-lockfile
+      - name: Type-check and run the adapter inside the real LiveDeviceSession
+        run: pnpm test:core-conformance
+
   unit:
     name: Swift + TypeScript unit tests (${{ matrix.mode }})
     runs-on: macos-26
