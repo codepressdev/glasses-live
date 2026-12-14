@@ -113,7 +113,10 @@ enum GlassesSelfTest {
       if let wavPath = wavPath {
         let audio = try WavReader.parse(try Data(contentsOf: URL(fileURLWithPath: wavPath)))
         let before = recorder.snapshot().audio
-        result["wavChunks"] = try await controller.injectMicPCM16(try WavReader.micPCM16(from: audio), realtime: false)
+        let injected = try await controller.injectMicPCM16(try WavReader.micPCM16(from: audio), realtime: false)
+        // Chunks are emitted asynchronously; the real engine's own mic chunks may be interleaved.
+        _ = await waitFor(seconds: 2) { recorder.snapshot().audio - before >= injected }
+        result["wavChunks"] = injected
         result["wavDurationMs"] = audio.durationMs.rounded()
         result["audioChunksFromWav"] = recorder.snapshot().audio - before
       }

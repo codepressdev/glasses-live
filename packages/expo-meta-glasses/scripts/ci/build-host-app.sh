@@ -188,7 +188,7 @@ checks = [
     ("JPEG longest side <= 768 px", 0 < r.get("frameMaxDimension", 0) <= 768),
     ("frames at <= 2 fps (gap >= 450 ms)", r.get("minFrameGapMs", 0) >= 450),
     ("HFP route checked before camera: simulator route flagged audio_not_on_glasses", "audio_not_on_glasses" in r.get("events", [])),
-    ("injected WAV flowed through the mic path", r.get("wavChunks", 0) > 0 and r.get("audioChunksFromWav", 0) == r.get("wavChunks")),
+    ("injected WAV flowed through the mic path", r.get("wavChunks", 0) > 0 and r.get("audioChunksFromWav", 0) >= r.get("wavChunks")),
     ("battery/hinge sensor telemetry emitted", {"glasses.battery", "glasses.hinges"} <= set(r.get("sensorKeys", []))),
     ("folding the glasses stopped the session within 1 s", 0 <= r.get("hingeStopMs", -1) < 1000 and r.get("stateAfterFold") == "idle"),
 ]
