@@ -1,0 +1,27 @@
+{
+  "name": "@glasses-live/protocol",
+  "version": "0.1.0",
+  "description": "Protocol v1 message types and JSON/binary codecs for glasses-live devices.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "src", "fixtures"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codepressdev/glasses-live.git",
+    "directory": "packages/protocol"
+  }
+}
