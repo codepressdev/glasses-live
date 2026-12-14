@@ -1,0 +1,28 @@
+name: scene-change
+description: >
+  The camera shows RED SQUARE · CIRCUIT A, the user asks what they are looking at, the scene changes
+  to BLUE CIRCLE · CIRCUIT B and the user asks again. Each answer must describe the scene in view at
+  that moment. With --freeze-frames the camera freezes at the scene change, so the Scene B answer
+  fails while no stale frame is ever sent.
+transport: memory
+profiles: [glasses]
+steps:
+  - camera: scene-a
+  - wait: 1000
+  - say: what-is-this
+  - waitFor: answer
+  - camera: scene-b
+  - wait: 3000
+  - say: what-now
+  - waitFor: answer
+expect:
+  - label: Scene A answer
+    answer: { n: 1, includes: [red, square, circuit a], excludes: [blue, circuit b] }
+  - label: Scene B answer
+    answer: { n: 2, includes: [blue, circle, circuit b], excludes: [red, circuit a] }
+  - label: Stale frames sent
+    staleFramesSent: 0
+  - label: Frames sent
+    framesSent: { min: 2 }
+  - label: Error events
+    errors: 0

@@ -1,0 +1,23 @@
+name: stop
+description: >
+  Over the real bridge and real WebSockets: after one answered question the device sends session.stop.
+  The host must stop and close its provider connection within 1 s, and once the device hangs up no
+  socket may be left open anywhere.
+transport: bridge
+profiles: [glasses, audio-only, sensor-tool]
+steps:
+  - camera: scene-a
+  - telemetry: { key: robot, data: { room: kitchen, battery: 82 } }
+  - wait: 300
+  - say: hello
+  - waitFor: answer
+  - stop
+expect:
+  - label: Answered before stop
+    answers: { min: 1 }
+  - label: Teardown time
+    teardown: { withinMs: 1000 }
+  - label: Leaked sockets
+    leakedSockets: 0
+  - label: Error events
+    errors: 0

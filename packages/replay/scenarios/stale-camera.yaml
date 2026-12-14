@@ -1,0 +1,39 @@
+name: stale-camera
+description: >
+  Frames stop arriving for more than 2.5 s. No frame older than 2 s may reach the model, the turn gets
+  one [camera paused] note (not one per turn while the camera stays paused), and vision returns once
+  frames resume.
+transport: memory
+profiles: [glasses]
+steps:
+  - camera: scene-a
+  - wait: 1000
+  - say: what-is-this
+  - waitFor: answer
+  - camera: pause
+  - wait: 3000
+  - say: what-now
+  - waitFor: answer
+  - wait: 1000
+  - say: which-circuit
+  - waitFor: answer
+  - camera: scene-a
+  - wait: 1000
+  - say: what-is-this
+  - waitFor: answer
+expect:
+  - label: Answer before the pause
+    answer: { n: 1, includes: [red square] }
+  - label: Answer while paused
+    answer: { n: 2, includes: [camera is paused], excludes: [red, blue] }
+    mockOnly: true
+  - label: No stale view while paused
+    answer: { n: 3, excludes: [red, blue] }
+  - label: Answer after frames resume
+    answer: { n: 4, includes: [red square] }
+  - label: Stale frames sent
+    staleFramesSent: 0
+  - label: "[camera paused] notes"
+    cameraPausedNotes: 1
+  - label: Error events
+    errors: 0

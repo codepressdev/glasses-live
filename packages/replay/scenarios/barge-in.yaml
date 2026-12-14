@@ -1,0 +1,29 @@
+name: barge-in
+description: >
+  The user asks for a long explanation and interrupts it about a second into playback. The device must
+  get playback.flush within 300 ms of the user starting to speak, no audio of the interrupted reply may
+  arrive afterwards, and the follow-up question must be answered.
+transport: memory
+profiles: [glasses]
+steps:
+  - camera: scene-a
+  - wait: 1000
+  - say: explain-panel
+  - waitFor: speaking
+  - wait: 1200
+  - say: { utterance: which-circuit, mark: barge-in }
+  - waitFor: answer
+expect:
+  - label: Flush latency
+    flush: { from: barge-in, withinMs: 300 }
+  - label: Stale audio after flush
+    staleAudioAfterFlush: 0
+  - label: Interrupted reply
+    interrupted: 1
+  - label: Follow-up answer
+    answer: { n: 1, includes: [circuit a] }
+    mockOnly: true
+  - label: Follow-up answered
+    answers: { min: 1 }
+  - label: Error events
+    errors: 0

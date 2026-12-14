@@ -1,0 +1,59 @@
+name: non-glasses-devices
+description: >
+  The same runtime on devices without a camera. An audio-only pin holds a multi-turn voice conversation
+  with long pauses and must never get a [camera paused] note. A sensor and tool device (a home robot)
+  streams live telemetry, answers from it, and executes an on-device dock_device tool call.
+transport: memory
+runs:
+  - profile: audio-only
+    steps:
+      - wait: 500
+      - say: hello
+      - waitFor: answer
+      - wait: 3000
+      - say: dinner
+      - waitFor: answer
+      - wait: 3000
+      - say: how-long
+      - waitFor: answer
+    expect:
+      - label: Turn 1
+        answer: { n: 1, includes: [hear you] }
+        mockOnly: true
+      - label: Turn 2
+        answer: { n: 2, includes: [dinner] }
+        mockOnly: true
+      - label: Turn 3
+        answer: { n: 3, includes: [minutes] }
+        mockOnly: true
+      - label: Multi-turn answers
+        answers: 3
+      - label: False [camera paused] notes
+        cameraPausedNotes: 0
+      - label: Frames sent
+        framesSent: 0
+      - label: Error events
+        errors: 0
+  - profile: sensor-tool
+    steps:
+      - telemetry: { key: robot, data: { room: kitchen, battery: 82 }, ttlMs: 5000, everyMs: 1000 }
+      - wait: 500
+      - say: robot-status
+      - waitFor: answer
+      - wait: 500
+      - say: robot-dock
+      - waitFor: answer
+    expect:
+      - label: Telemetry answer
+        answer: { n: 1, includes: [kitchen, "82"] }
+      - label: Fresh sensor.update state reached the model
+        sensorContext: { includes: { room: kitchen, battery: 82 }, maxAgeMs: 1000 }
+      - label: On-device tool call
+        toolCall: { name: dock_device, count: 1, ok: true }
+      - label: Tool answer
+        answer: { n: 2, includes: [docked] }
+        mockOnly: true
+      - label: False [camera paused] notes
+        cameraPausedNotes: 0
+      - label: Error events
+        errors: 0

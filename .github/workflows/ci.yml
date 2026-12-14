@@ -26,3 +26,24 @@ jobs:
       - run: pnpm build
       - name: Bridge CLI smoke test
         run: node packages/bridge/dist/cli.js --help
+      - name: Replay fixtures are up to date
+        run: pnpm fixtures:check
+      - name: Replay all scenarios (glasses, audio-only, sensor-tool × mock Realtime and mock Composed)
+        run: pnpm replay:ci
+      - name: Replay negative fault injection (scene-change --freeze-frames must fail Scene B)
+        run: node packages/replay/dist/cli.js scene-change --freeze-frames --expect-failure --report replay-freeze-frames.md
+      - name: Replay report in the job summary
+        if: always()
+        run: |
+          for f in replay-report.md replay-freeze-frames.md; do
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+      - name: Upload replay reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-reports
+          path: |
+            replay-report.md
+            replay-freeze-frames.md
+          if-no-files-found: ignore

@@ -7,3 +7,6 @@ coverage/
 glasses-live.env
 .DS_Store
 *.log
+replay-report.md
+replay-live-report.md
+replay-freeze-frames.md

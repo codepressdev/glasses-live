@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "generator": "scripts/gen-fixtures.mjs",
+  "scenes": [
+    {
+      "id": "scene-a",
+      "file": "scene-a.jpg",
+      "label": "RED SQUARE · CIRCUIT A",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "id": "scene-b",
+      "file": "scene-b.jpg",
+      "label": "BLUE CIRCLE · CIRCUIT B",
+      "width": 320,
+      "height": 240
+    }
+  ],
+  "utterances": [
+    {
+      "id": "what-is-this",
+      "file": "say-what-is-this.wav",
+      "text": "What am I looking at right now?",
+      "f0Hz": 150,
+      "durationMs": 1200
+    },
+    {
+      "id": "what-now",
+      "file": "say-what-now.wav",
+      "text": "And what am I looking at now?",
+      "f0Hz": 165,
+      "durationMs": 1100
+    },
+    {
+      "id": "explain-panel",
+      "file": "say-explain-panel.wav",
+      "text": "Tell me everything about this panel in detail.",
+      "f0Hz": 180,
+      "durationMs": 1400
+    },
+    {
+      "id": "which-circuit",
+      "file": "say-which-circuit.wav",
+      "text": "Wait, which circuit is this?",
+      "f0Hz": 195,
+      "durationMs": 1000
+    },
+    {
+      "id": "hello",
+      "file": "say-hello.wav",
+      "text": "Hi, can you hear me?",
+      "f0Hz": 210,
+      "durationMs": 900
+    },
+    {
+      "id": "dinner",
+      "file": "say-dinner.wav",
+      "text": "What should I cook for dinner tonight?",
+      "f0Hz": 225,
+      "durationMs": 1300
+    },
+    {
+      "id": "how-long",
+      "file": "say-how-long.wav",
+      "text": "Thanks, and how long will that take?",
+      "f0Hz": 240,
+      "durationMs": 1200
+    },
+    {
+      "id": "robot-status",
+      "file": "say-robot-status.wav",
+      "text": "Which room are you in and how much battery is left?",
+      "f0Hz": 255,
+      "durationMs": 1500
+    },
+    {
+      "id": "robot-dock",
+      "file": "say-robot-dock.wav",
+      "text": "Please go back to your dock.",
+      "f0Hz": 270,
+      "durationMs": 1000
+    }
+  ]
+}

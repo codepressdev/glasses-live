@@ -1,0 +1,37 @@
+{
+  "name": "@glasses-live/replay",
+  "version": "0.1.0",
+  "description": "Hardware-free end-to-end replay harness for glasses-live: scripted devices, synthetic media and mock or live model lanes.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "glasses-live-replay": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "src", "scenarios", "fixtures", "scripts"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "gen-fixtures": "node scripts/gen-fixtures.mjs"
+  },
+  "dependencies": {
+    "@glasses-live/bridge": "workspace:*",
+    "@glasses-live/core": "workspace:*",
+    "@glasses-live/protocol": "workspace:*",
+    "ws": "^8.18.3",
+    "yaml": "^2.8.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codepressdev/glasses-live.git",
+    "directory": "packages/replay"
+  }
+}
