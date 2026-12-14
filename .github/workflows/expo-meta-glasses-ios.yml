@@ -1,0 +1,106 @@
+name: expo-meta-glasses (iOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/expo-meta-glasses/**"
+      - ".github/workflows/expo-meta-glasses-ios.yml"
+  pull_request:
+    paths:
+      - "packages/expo-meta-glasses/**"
+      - ".github/workflows/expo-meta-glasses-ios.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: expo-meta-glasses-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: packages/expo-meta-glasses
+
+jobs:
+  unit:
+    name: Swift + TypeScript unit tests (${{ matrix.mode }})
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stub, dat]
+    env:
+      GLASSES_DAT_ENABLED: ${{ matrix.mode == 'dat' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select newest Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode*.app | grep -v -i beta | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          swift --version
+      - name: Install JS dependencies
+        run: pnpm install --ignore-workspace --frozen-lockfile
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+      - name: TypeScript unit tests
+        run: pnpm test
+      - name: Build JS
+        run: pnpm build
+      - name: Swift unit tests on the iOS simulator
+        run: scripts/ci/run-swift-tests.sh
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-tests-${{ matrix.mode }}
+          path: |
+            ${{ runner.temp }}/MetaGlassesCore-*.xcresult
+            ${{ runner.temp }}/xcodebuild-*.log
+          if-no-files-found: ignore
+
+  host-app:
+    name: Expo host app build (${{ matrix.mode }})
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stub, dat]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select newest Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode*.app | grep -v -i beta | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+      - name: Build the package
+        run: |
+          pnpm install --ignore-workspace --frozen-lockfile
+          pnpm build
+      - name: Build an Expo app with the module and inspect what links
+        run: scripts/ci/build-host-app.sh ${{ matrix.mode }}
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-app-${{ matrix.mode }}
+          path: |
+            ${{ runner.temp }}/glasses-host-${{ matrix.mode }}/*.log
+            ${{ runner.temp }}/glasses-host-${{ matrix.mode }}/*.plist
+          if-no-files-found: ignore

@@ -1,0 +1,58 @@
+{
+  "name": "@glasses-live/expo-meta-glasses",
+  "version": "0.1.0",
+  "description": "Expo iOS module that exposes Meta AI glasses (via Meta's Wearables Device Access Toolkit) as a capability-declaring LiveDeviceAdapter: HFP voice audio in/out, HEVC camera frames as JPEG, sensor telemetry and on-device tools. Compiles to a zero-dependency stub unless explicitly enabled.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/codepressdev/glasses-live.git",
+    "directory": "packages/expo-meta-glasses"
+  },
+  "keywords": [
+    "expo",
+    "react-native",
+    "meta",
+    "wearables",
+    "glasses",
+    "live-device"
+  ],
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "files": [
+    "build",
+    "src",
+    "!src/__tests__",
+    "ios",
+    "!ios/Tests",
+    "!ios/vendor",
+    "!ios/.build",
+    "plugin",
+    "scripts",
+    "app.plugin.js",
+    "expo-module.config.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "check": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "expo-modules-core": "*",
+    "react-native": "*"
+  },
+  "peerDependenciesMeta": {
+    "expo": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "expo-modules-core": "~58.2.2",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7"
+  }
+}
