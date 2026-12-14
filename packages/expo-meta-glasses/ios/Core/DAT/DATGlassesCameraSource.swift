@@ -12,9 +12,11 @@ final class DATGlassesCameraSource: GlassesCameraSource {
   private var camera: Camera?
   private var tokens = ListenerTokenBag()
   private let startTimeout: TimeInterval
+  private let deviceWaitTimeout: TimeInterval
 
-  init(startTimeout: TimeInterval = 20) {
+  init(startTimeout: TimeInterval = 20, deviceWaitTimeout: TimeInterval = 5) {
     self.startTimeout = startTimeout
+    self.deviceWaitTimeout = deviceWaitTimeout
   }
 
   func start(config: CameraStartConfig, handlers: GlassesCameraHandlers) async throws {
@@ -23,11 +25,20 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     let tokens = ListenerTokenBag()
     lock.locked { self.tokens = tokens }
 
+    // Glasses show up a moment after their link comes up (powered on and
+    // unfolded), so keep asking for an eligible device for a few seconds.
     let session: DeviceSession
-    do {
-      session = try wearables.createSession(deviceSelector: AutoDeviceSelector(wearables: wearables))
-    } catch {
-      throw GlassesError.camera("Could not create a glasses session: \(DATToolkit.describe(error))")
+    let deadline = Date().addingTimeInterval(deviceWaitTimeout)
+    while true {
+      do {
+        session = try wearables.createSession(deviceSelector: AutoDeviceSelector(wearables: wearables))
+        break
+      } catch {
+        if Date() >= deadline || Task.isCancelled {
+          throw GlassesError.camera("Could not create a glasses session: \(DATToolkit.describe(error))")
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+      }
     }
     lock.locked { self.session = session }
 
