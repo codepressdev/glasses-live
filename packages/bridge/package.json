@@ -1,0 +1,35 @@
+{
+  "name": "@glasses-live/bridge",
+  "version": "0.1.0",
+  "description": "Standalone protocol-v1 WebSocket bridge that connects live devices to realtime and composed AI model pipelines.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "glasses-live-bridge": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@glasses-live/core": "workspace:*",
+    "@glasses-live/protocol": "workspace:*",
+    "ws": "^8.18.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codepressdev/glasses-live.git",
+    "directory": "packages/bridge"
+  }
+}

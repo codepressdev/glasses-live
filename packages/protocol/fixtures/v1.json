@@ -1,0 +1,158 @@
+{
+  "protocol": 1,
+  "json": [
+    {
+      "name": "hello-glasses",
+      "direction": "device",
+      "text": "{\"type\":\"hello\",\"protocol\":1,\"device\":{\"id\":\"glasses-1\",\"kind\":\"glasses\",\"name\":\"Demo glasses\",\"capabilities\":{\"audioIn\":true,\"audioOut\":true,\"videoIn\":true,\"sensorIn\":true,\"deviceTools\":[{\"name\":\"capture_hd_still\",\"description\":\"Take a high resolution photo\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}},\"preferences\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"lane\":\"composed\",\"voice\":\"alloy\"}}"
+    },
+    {
+      "name": "hello-audio-only",
+      "direction": "device",
+      "text": "{\"type\":\"hello\",\"protocol\":1,\"device\":{\"id\":\"pin-1\",\"kind\":\"audio\",\"name\":\"Audio pin\",\"capabilities\":{\"audioIn\":true,\"audioOut\":true,\"videoIn\":false,\"sensorIn\":false}}}"
+    },
+    {
+      "name": "session-start",
+      "direction": "device",
+      "text": "{\"type\":\"session.start\"}"
+    },
+    {
+      "name": "session-stop",
+      "direction": "device",
+      "text": "{\"type\":\"session.stop\"}"
+    },
+    {
+      "name": "sensor-update",
+      "direction": "device",
+      "text": "{\"type\":\"sensor.update\",\"key\":\"battery\",\"capturedAtMs\":1765700000000,\"ttlMs\":60000,\"data\":{\"percent\":82,\"charging\":false}}"
+    },
+    {
+      "name": "tool-result-ok",
+      "direction": "device",
+      "text": "{\"type\":\"device.tool_result\",\"callId\":\"call_1\",\"ok\":true,\"result\":{\"percent\":82}}"
+    },
+    {
+      "name": "tool-result-error",
+      "direction": "device",
+      "text": "{\"type\":\"device.tool_result\",\"callId\":\"call_2\",\"ok\":false,\"error\":\"camera busy\"}"
+    },
+    {
+      "name": "playback-progress",
+      "direction": "device",
+      "text": "{\"type\":\"playback.progress\",\"seq\":3,\"playedMs\":1240}"
+    },
+    {
+      "name": "interrupt",
+      "direction": "device",
+      "text": "{\"type\":\"interrupt\"}"
+    },
+    {
+      "name": "state",
+      "direction": "host",
+      "text": "{\"type\":\"state\",\"state\":\"listening\",\"lane\":\"composed\",\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"}"
+    },
+    {
+      "name": "pipeline-stage",
+      "direction": "host",
+      "text": "{\"type\":\"pipeline.stage\",\"turnId\":\"turn-1\",\"stage\":\"tts\",\"status\":\"started\",\"atMs\":1765700000500}"
+    },
+    {
+      "name": "transcript",
+      "direction": "host",
+      "text": "{\"type\":\"transcript\",\"turnId\":\"turn-1\",\"role\":\"assistant\",\"text\":\"The silver bar on the right.\",\"final\":true,\"interrupted\":true}"
+    },
+    {
+      "name": "playback-flush",
+      "direction": "host",
+      "text": "{\"type\":\"playback.flush\",\"seq\":3,\"reason\":\"barge_in\"}"
+    },
+    {
+      "name": "disclosure",
+      "direction": "host",
+      "text": "{\"type\":\"disclosure\",\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"lane\":\"composed\",\"deviceKind\":\"glasses\",\"framesSent\":14,\"imageBytesSent\":412345,\"audioSecondsSent\":48.25,\"sensorUpdatesSent\":2,\"ttsCharsSent\":311,\"lastFrameAgeMs\":400}"
+    },
+    {
+      "name": "device-tool-call",
+      "direction": "host",
+      "text": "{\"type\":\"device.tool_call\",\"callId\":\"call_1\",\"name\":\"read_battery\",\"arguments\":{}}"
+    },
+    {
+      "name": "error",
+      "direction": "host",
+      "text": "{\"type\":\"error\",\"code\":\"provider_unavailable\",\"message\":\"No model provider available\",\"fatal\":true}"
+    }
+  ],
+  "binary": [
+    {
+      "name": "mic-audio",
+      "hex": "010000ff7f00800100",
+      "decoded": {
+        "kind": "mic",
+        "pcmHex": "0000ff7f00800100"
+      }
+    },
+    {
+      "name": "video-frame",
+      "hex": "020000019b1bebd97bffd8ffe00010ffd9",
+      "decoded": {
+        "kind": "frame",
+        "capturedAtMs": 1765700000123,
+        "jpegHex": "ffd8ffe00010ffd9"
+      }
+    },
+    {
+      "name": "speaker-audio",
+      "hex": "11000000070000ff7f00800100",
+      "decoded": {
+        "kind": "speaker",
+        "seq": 7,
+        "pcmHex": "0000ff7f00800100"
+      }
+    }
+  ],
+  "invalidJson": [
+    {
+      "name": "bad-json",
+      "direction": "device",
+      "text": "{not json"
+    },
+    {
+      "name": "unknown-type",
+      "direction": "device",
+      "text": "{\"type\":\"teleport\"}"
+    },
+    {
+      "name": "hello-wrong-version",
+      "direction": "device",
+      "text": "{\"type\":\"hello\",\"protocol\":2}"
+    },
+    {
+      "name": "sensor-missing-data",
+      "direction": "device",
+      "text": "{\"type\":\"sensor.update\",\"key\":\"battery\",\"capturedAtMs\":1}"
+    },
+    {
+      "name": "bad-capability",
+      "direction": "device",
+      "text": "{\"type\":\"hello\",\"protocol\":1,\"device\":{\"id\":\"x\",\"kind\":\"glasses\",\"name\":\"x\",\"capabilities\":{\"videoIn\":\"yes\"}}}"
+    }
+  ],
+  "invalidBinary": [
+    {
+      "name": "empty",
+      "hex": ""
+    },
+    {
+      "name": "unknown-type",
+      "hex": "7f0000"
+    },
+    {
+      "name": "odd-pcm",
+      "hex": "01000102"
+    },
+    {
+      "name": "short-frame-header",
+      "hex": "020000"
+    }
+  ]
+}
