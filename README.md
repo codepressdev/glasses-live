@@ -83,7 +83,7 @@ Everything below has been proven in simulation, in CI. Nothing has been verified
 
 ## Quick start
 
-Needs Node.js 22 or later and pnpm 10 (`corepack enable`). No keys or hardware are needed.
+Needs Node.js 22 or later and pnpm 10 or later (`corepack enable` on Node 22–24, or `npm install -g pnpm`). No keys or hardware are needed.
 
 ```sh
 git clone https://github.com/codepressdev/glasses-live.git && cd glasses-live

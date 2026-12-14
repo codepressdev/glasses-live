@@ -15,7 +15,7 @@ Something not working? See [Troubleshooting](#troubleshooting).
 
 | For | You need |
 | --- | --- |
-| Steps 1–5 | Node.js 22 or later, git, and pnpm 10. Run `corepack enable` once to get the pinned pnpm (10.14.0). macOS, Linux and Windows (WSL) all work. |
+| Steps 1–5 | Node.js 22 or later, git, and pnpm 10 or later. On Node 22–24, `corepack enable` provides pnpm. Newer Node releases no longer bundle corepack, so use `npm install -g pnpm` there. Either way, pnpm switches itself to the version pinned in `package.json` (10.14.0). macOS, Linux and Windows (WSL) all work. |
 | Step 4 | An API key for at least one provider (see the table in step 4). |
 | Step 5 | A device or script that speaks [protocol v1](protocol.md), and a network path to it: the same LAN, or both machines on one Tailscale tailnet. |
 | Steps 6–8 | A Mac with Xcode (Meta lists Xcode 26.4 or later), an iPhone on iOS 17.2 or later, Ray-Ban Meta glasses (Gen 1 or Gen 2) paired in the Meta AI app, and a Meta Wearables Developer Center account. Step 8 also needs an Expo account with access to the CodePress Mobile EAS project. |
@@ -25,7 +25,7 @@ Something not working? See [Troubleshooting](#troubleshooting).
 ```sh
 git clone https://github.com/codepressdev/glasses-live.git
 cd glasses-live
-corepack enable                 # once per machine; provides pnpm 10.14.0
+corepack enable                 # once per machine (Node 22–24); on newer Node: npm install -g pnpm
 pnpm install --frozen-lockfile
 pnpm build
 ```
@@ -251,7 +251,9 @@ CodePress Mobile hosts the same runtime, with `MetaWearablesAdapter` and `Bridge
 | The model keeps saying the camera is paused | Frames older than 2 s are never sent. Send frames at least every 1.5 s while the user talks, and sync the device clock with NTP. |
 | Another machine cannot connect | The bridge binds `127.0.0.1` by default. Use `--host` (step 5), and check the firewall and your Tailscale ACLs. |
 | `pnpm replay:live` shows "Could not verify" | That provider's key is not in the environment, or the provider has no such lane (Claude has no Realtime API). This is expected. |
-| `pnpm install` fails or the scripts misbehave | Check `node -v` (22 or later) and use the pinned pnpm through `corepack enable`. |
+| `corepack: command not found` | Node 25 and later no longer bundle corepack. Run `npm install -g pnpm` instead. pnpm then uses the version pinned in `package.json`. |
+| `pnpm install` fails or the scripts misbehave | Check `node -v` (22 or later) and `pnpm -v` (10 or later). |
+| `listen EADDRINUSE … 8787`, or the example device gets HTTP 404 | Another program already uses port 8787. Set `GLASSES_LIVE_PORT=8790` (any free port) in `glasses-live.env`. The bridge and `pnpm example:device` both read it. |
 | Glasses: `isAvailable()` is `false` | The stub was built. Set `GLASSES_DAT_ENABLED=1` (or `CODEPRESS_MOBILE_GLASSES=1`) before `expo prebuild` and `pod install`, and rebuild with `--clean`. Expo Go never loads the module. |
 | Glasses: registration or camera permission fails | Developer Mode must be on, and the Meta AI app must be signed in with the designated test account. Only one Developer Mode app can be registered at a time. Update the Meta AI app and the glasses firmware. |
 | Glasses: `audio_not_on_glasses` / misrouted-audio banner | iOS routed audio to the phone. Reconnect the glasses in iOS Bluetooth settings, make sure they are worn and unfolded, and start again. The adapter waits 2 s for the hands-free (HFP) link before checking the route. |
