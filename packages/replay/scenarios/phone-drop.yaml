@@ -1,0 +1,19 @@
+name: phone-drop
+description: >
+  Over the real bridge and real WebSockets: the link drops mid-reply (the TCP connection is destroyed
+  with no WebSocket close frame, as when a phone loses its network). The host must tear the session
+  down and close its provider connection within 1 s, leaving zero open sockets.
+transport: bridge
+profiles: [glasses, audio-only, sensor-tool]
+steps:
+  - camera: scene-a
+  - wait: 300
+  - say: explain-panel
+  - waitFor: speaking
+  - wait: 200
+  - drop
+expect:
+  - label: Teardown time
+    teardown: { withinMs: 1000 }
+  - label: Leaked sockets
+    leakedSockets: 0

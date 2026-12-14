@@ -8,10 +8,11 @@ export default defineConfig({
     alias: {
       "@glasses-live/protocol": src("protocol"),
       "@glasses-live/core": src("core"),
+      "@glasses-live/bridge": src("bridge"),
     },
   },
   test: {
-    include: ["packages/{protocol,core,bridge}/test/**/*.test.ts"],
+    include: ["packages/{protocol,core,bridge,replay}/test/**/*.test.ts"],
     environment: "node",
     testTimeout: 15_000,
   },
