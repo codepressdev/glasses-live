@@ -97,6 +97,12 @@ final class BuildModeTests: XCTestCase {
   func testMockGlassesHingeCloseStopsSessionWithinOneSecond() async throws {
     // Full toolkit path on the simulator: Mock Device Kit glasses, real DAT
     // session and camera stream, fake audio (CI simulators have no Bluetooth).
+    do {
+      try DATToolkit.configureIfNeeded()
+    } catch {
+      // A bare XCTest bundle has no app Info.plist; the host-app self-test covers this path.
+      throw XCTSkip("The toolkit cannot be configured in a unit-test host: \(error)")
+    }
     let deviceId: String
     do {
       deviceId = try MockDeviceHarness.shared.enable(videoURL: Bundle.module.url(forResource: "glasses-504x896-7fps", withExtension: "mp4", subdirectory: "Fixtures"))

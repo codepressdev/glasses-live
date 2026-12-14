@@ -220,38 +220,35 @@ func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> TimeInterval? 
   return condition() ? Date().timeIntervalSince(start) : nil
 }
 
-/// System daemons on a shared simulator write to these device-wide folders at
-/// any time; they are never written by this process.
-private let systemDaemonFolders = [
-  "/Library/MobileContainerManager/",
-  "/Library/Preferences/",
-  "/Library/Biome/",
-  "/Library/IntelligencePlatform/",
-  "/Library/Spotlight/",
-  "/Library/homed/",
-  "/Library/Logs/",
-  "/Library/Trial/",
-  "/Library/Accounts/",
-]
-
-/// Every file under the app's writable directories, with sizes, for
-/// zero-disk-write checks (system daemon folders excluded).
+/// Every file this process could have written, with sizes, for zero-disk-write
+/// checks: its temp directory, Documents, and its own (bundle-ID) folders in
+/// Caches, Application Support and Preferences, where system frameworks
+/// (ImageIO, VideoToolbox, URL caches) would put files on its behalf.
+///
+/// On the simulator a bare XCTest host has no sandbox: the rest of the
+/// device's Library belongs to system services (Mail, Siri asset downloads,
+/// Spotlight, ...) that write at any moment, so it is not watched.
 func writableFileSnapshot() -> [String: Int] {
-  return rawWritableFileSnapshot().filter { entry in
-    !systemDaemonFolders.contains { entry.key.contains($0) }
-  }
-}
-
-private func rawWritableFileSnapshot() -> [String: Int] {
   var roots = [NSTemporaryDirectory()]
-  for directory in [FileManager.SearchPathDirectory.cachesDirectory, .documentDirectory, .libraryDirectory, .applicationSupportDirectory] {
-    roots += NSSearchPathForDirectoriesInDomains(directory, .userDomainMask, true)
+  roots += NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)
+  let ownNames = Set([Bundle.main.bundleIdentifier, ProcessInfo.processInfo.processName].compactMap { $0 })
+  var ownPrefixes: [String] = []
+  for directory in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory] {
+    for base in NSSearchPathForDirectoriesInDomains(directory, .userDomainMask, true) {
+      roots += ownNames.map { (base as NSString).appendingPathComponent($0) }
+    }
+  }
+  for library in NSSearchPathForDirectoriesInDomains(.libraryDirectory, .userDomainMask, true) {
+    ownPrefixes += ownNames.map { ((library as NSString).appendingPathComponent("Preferences") as NSString).appendingPathComponent($0) }
+    roots.append((library as NSString).appendingPathComponent("Preferences"))
   }
   var files: [String: Int] = [:]
   for root in Set(roots) {
     guard let enumerator = FileManager.default.enumerator(atPath: root) else { continue }
+    let isPreferences = root.hasSuffix("/Preferences")
     while let relative = enumerator.nextObject() as? String {
       let path = (root as NSString).appendingPathComponent(relative)
+      if isPreferences && !ownPrefixes.contains(where: { path.hasPrefix($0) }) { continue }
       let attributes = try? FileManager.default.attributesOfItem(atPath: path)
       if attributes?[.type] as? FileAttributeType == .typeRegular {
         files[path] = (attributes?[.size] as? NSNumber)?.intValue ?? 0
