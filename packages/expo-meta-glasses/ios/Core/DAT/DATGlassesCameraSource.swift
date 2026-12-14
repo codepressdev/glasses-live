@@ -9,6 +9,7 @@ import MWDATCore
 final class DATGlassesCameraSource: GlassesCameraSource {
   private let lock = NSLock()
   private var session: DeviceSession?
+  private var selector: AutoDeviceSelector?
   private var camera: Camera?
   private var tokens = ListenerTokenBag()
   private let startTimeout: TimeInterval
@@ -26,16 +27,27 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     lock.locked { self.tokens = tokens }
 
     // Glasses show up a moment after their link comes up (powered on and
-    // unfolded), so keep asking for an eligible device for a few seconds.
-    let session: DeviceSession
+    // unfolded). One selector watches for them; wait until it has an active
+    // device, then create the session from that same selector.
+    let selector = AutoDeviceSelector(wearables: wearables)
+    lock.locked { self.selector = selector }
     let deadline = Date().addingTimeInterval(deviceWaitTimeout)
+    while selector.activeDevice == nil && Date() < deadline && !Task.isCancelled {
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    let session: DeviceSession
     while true {
       do {
-        session = try wearables.createSession(deviceSelector: AutoDeviceSelector(wearables: wearables))
+        session = try wearables.createSession(deviceSelector: selector)
         break
       } catch {
         if Date() >= deadline || Task.isCancelled {
-          throw GlassesError.camera("Could not create a glasses session: \(DATToolkit.describe(error))")
+          let known = wearables.devices.count
+          throw GlassesError.camera(
+            "Could not create a glasses session: \(DATToolkit.describe(error)) "
+              + "(devices known: \(known), active: \(selector.activeDevice == nil ? "none" : "yes"), "
+              + "registration: \(String(describing: wearables.registrationState)))"
+          )
         }
         try? await Task.sleep(nanoseconds: 200_000_000)
       }
@@ -100,6 +112,7 @@ final class DATGlassesCameraSource: GlassesCameraSource {
       let current = (self.camera, self.session, self.tokens)
       self.camera = nil
       self.session = nil
+      self.selector = nil
       self.tokens = ListenerTokenBag()
       return current
     }
