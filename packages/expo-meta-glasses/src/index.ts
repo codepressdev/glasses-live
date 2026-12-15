@@ -6,7 +6,7 @@ export {
 export type { MetaWearablesDeviceAdapter, MetaWearablesDeviceAdapterOptions } from "./adapter";
 export { base64ToBytes, bytesToBase64 } from "./base64";
 export { CAPTURE_LATEST_FRAME_INFO_TOOL, META_GLASSES_DEVICE_TOOLS, READ_GLASSES_STATUS_TOOL } from "./deviceTools";
-export { loadNativeMetaGlassesModule, NATIVE_MODULE_NAME } from "./nativeModule";
+export { loadNativeMetaGlassesModule, loadNativeMetaGlassesPreviewView, NATIVE_MODULE_NAME } from "./nativeModule";
 export type {
   NativeAudioChunkEvent,
   NativeDeviceEvent,
@@ -16,6 +16,8 @@ export type {
   NativeSensorUpdateEvent,
   NativeSubscription,
   NativeVideoFrameEvent,
+  MetaGlassesPreviewViewComponent,
+  MetaGlassesPreviewViewProps,
 } from "./nativeModule";
 export * from "./types";
 

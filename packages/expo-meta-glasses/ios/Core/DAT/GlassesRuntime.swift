@@ -54,6 +54,7 @@ final class GlassesRuntime {
   func stop(reason: String) {
     lock.locked { controller }?.stop(reason: reason)
     speech?.stop()
+    GlassesPreviewSink.shared.clear()
   }
 
   func pushAudio(base64: String, sampleRate: Double) throws {

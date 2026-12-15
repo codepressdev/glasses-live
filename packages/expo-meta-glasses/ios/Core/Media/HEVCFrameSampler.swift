@@ -35,14 +35,16 @@ struct JPEGFrame {
   let seq: Int
 }
 
-/// Turns the glasses' camera stream into a few small JPEGs.
+/// Turns the glasses' camera stream into a few small JPEGs for the model, and
+/// every decoded frame into a `CGImage` for the on-screen preview.
 ///
 /// Every compressed HEVC sample is decoded in memory with VideoToolbox (each
-/// frame references earlier ones), but only frames that pass the rate gate are
-/// scaled and JPEG-encoded, entirely on the CPU into `Data`. Nothing is
-/// written to disk and no GPU shader caches are created.
+/// frame references earlier ones). Each decoded frame goes to `onDecodedFrame`
+/// at the full stream rate, before the rate gate; only frames that pass the
+/// gate are scaled and JPEG-encoded, entirely on the CPU into `Data`. Nothing
+/// is written to disk and no GPU shader caches are created.
 final class HEVCFrameSampler {
-  /// Hard limits, whatever the caller asks for.
+  /// Hard limits on model JPEGs, whatever the caller asks for. The preview is not limited.
   static let maxFpsLimit = 2.0
   static let maxDimensionLimit = 768
 
@@ -68,6 +70,15 @@ final class HEVCFrameSampler {
   private(set) var decodedFrames = 0
   private(set) var emittedFrames = 0
   private(set) var decodeErrors = 0
+  /// Decoded frames handed to `onDecodedFrame`.
+  private(set) var previewFrames = 0
+
+  /// Receives every decoded frame as an image, at the stream's own frame rate
+  /// and before the JPEG rate gate, on the thread that calls `process`.
+  var onDecodedFrame: ((CGImage) -> Void)?
+  /// When set and returning false, decoded frames are not turned into preview
+  /// images (no preview is on screen), which saves the per-frame image work.
+  var wantsDecodedFrames: (() -> Bool)?
 
   init(config: Config = Config()) {
     self.config = config.clamped()
@@ -91,10 +102,19 @@ final class HEVCFrameSampler {
     }
     decodedFrames += 1
 
+    var image: CGImage?
+    if let onDecodedFrame = onDecodedFrame, wantsDecodedFrames?() ?? true {
+      image = makeImage(pixelBuffer)
+      if let image = image {
+        previewFrames += 1
+        onDecodedFrame(image)
+      }
+    }
+
     let pts = CMSampleBufferGetPresentationTimeStamp(sample)
     let seconds = pts.isValid && pts.isNumeric ? pts.seconds : capturedAtMs / 1000
     guard gate.shouldEmit(at: seconds) else { return nil }
-    guard let jpeg = encodeJPEG(pixelBuffer) else { return nil }
+    guard let source = image ?? makeImage(pixelBuffer), let jpeg = encodeJPEG(source) else { return nil }
     seq += 1
     emittedFrames += 1
     return JPEGFrame(data: jpeg.data, width: jpeg.width, height: jpeg.height, capturedAtMs: capturedAtMs, seq: seq)
@@ -161,11 +181,13 @@ final class HEVCFrameSampler {
 
   // MARK: - Encode
 
-  private func encodeJPEG(_ pixelBuffer: CVPixelBuffer) -> (data: Data, width: Int, height: Int)? {
+  private func makeImage(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
     var image: CGImage?
-    guard VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &image) == noErr, let source = image else {
-      return nil
-    }
+    guard VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &image) == noErr else { return nil }
+    return image
+  }
+
+  private func encodeJPEG(_ source: CGImage) -> (data: Data, width: Int, height: Int)? {
     let srcW = source.width
     let srcH = source.height
     guard srcW > 0, srcH > 0 else { return nil }

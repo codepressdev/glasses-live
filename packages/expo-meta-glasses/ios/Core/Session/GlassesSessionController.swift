@@ -12,7 +12,8 @@ enum GlassesEmission {
 struct GlassesStartOptions: Equatable {
   var video = true
   var resolution = "medium"
-  var streamFrameRate: UInt = 7
+  /// Camera stream rate. Every frame feeds the native preview; model JPEGs stay at `jpegMaxFps`.
+  var streamFrameRate: UInt = 24
   var jpegMaxFps: Double = 2
   var jpegMaxDimension = 768
   var jpegQuality: Double = 0.6
@@ -68,6 +69,7 @@ final class GlassesSessionController {
   private let audio: VoiceAudioControlling
   private let camera: GlassesCameraSource?
   private let clock: GlassesClock
+  private let preview: GlassesPreviewPublishing
   private let emit: Emit
 
   private let lock = NSLock()
@@ -89,12 +91,14 @@ final class GlassesSessionController {
     audio: VoiceAudioControlling,
     camera: GlassesCameraSource?,
     clock: GlassesClock = SystemGlassesClock(),
+    preview: GlassesPreviewPublishing = GlassesPreviewSink.shared,
     emit: @escaping Emit
   ) {
     self.audioSession = audioSession
     self.audio = audio
     self.camera = camera
     self.clock = clock
+    self.preview = preview
     self.emit = emit
   }
 
@@ -159,7 +163,15 @@ final class GlassesSessionController {
           maxDimension: options.jpegMaxDimension,
           quality: options.jpegQuality
         )
-        lock.locked { sampler = HEVCFrameSampler(config: samplerConfig) }
+        let made = HEVCFrameSampler(config: samplerConfig)
+        let preview = self.preview
+        made.wantsDecodedFrames = { preview.hasRenderers }
+        made.onDecodedFrame = { [weak self] image in
+          // Every decoded frame, at the stream rate, straight to the native preview.
+          guard let self = self, self.isCurrent(gen) else { return }
+          preview.publish(image)
+        }
+        lock.locked { sampler = made }
         try await camera.start(
           config: CameraStartConfig(resolution: options.resolution, frameRate: options.streamFrameRate),
           handlers: makeCameraHandlers(generation: gen)
@@ -231,7 +243,13 @@ final class GlassesSessionController {
     }
     audioSession.stopObservingRoute(routeToken)
     if let thermalToken = thermalToken { NotificationCenter.default.removeObserver(thermalToken) }
-    frameQueue.async { sampler?.invalidate() }
+    // Blank the preview now, and again after any frame already being decoded.
+    let preview = self.preview
+    preview.clear()
+    frameQueue.async {
+      sampler?.invalidate()
+      preview.clear()
+    }
     audioSession.deactivate()
   }
 

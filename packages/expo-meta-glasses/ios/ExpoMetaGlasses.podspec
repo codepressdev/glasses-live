@@ -25,7 +25,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   # Bridge files are always compiled; Core/Shared holds the plain-Swift stub.
-  bridge_sources = ['ExpoMetaGlassesModule.swift', 'ExpoMetaGlassesAppDelegateSubscriber.swift']
+  bridge_sources = ['ExpoMetaGlassesModule.swift', 'ExpoMetaGlassesPreviewView.swift', 'ExpoMetaGlassesAppDelegateSubscriber.swift']
 
   if glasses_dat_enabled
     # The toolkit's binary frameworks require iOS 17.2.
