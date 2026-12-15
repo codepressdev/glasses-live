@@ -134,7 +134,8 @@ final class SessionControllerTests: XCTestCase {
     camera = FakeCamera(log: log, clock: clock)
     recorder = EmissionRecorder()
     let recorder = self.recorder!
-    let real = SystemAudioSession()
+    // A bare XCTest host has no microphone usage description to prompt with.
+    let real = SystemAudioSession(microphonePermission: .notRequired)
     controller = GlassesSessionController(audioSession: real, audio: audio, camera: camera, clock: clock, emit: { recorder.record($0) })
     var options = GlassesStartOptions()
     options.hfpSettleMs = 200
@@ -309,6 +310,119 @@ final class SessionControllerTests: XCTestCase {
     XCTAssertFalse(audio.isRunning)
     XCTAssertFalse(audioSession.isActive)
     XCTAssertEqual(controller.state, .idle)
+  }
+
+  // MARK: Microphone permission
+
+  func testMicrophonePermissionIsCheckedBeforeTheAudioSessionIsConfigured() async throws {
+    make()
+    try await controller.start(options: GlassesStartOptions())
+    let permission = try XCTUnwrap(log.index(of: "session.micPermission"))
+    let configure = try XCTUnwrap(log.index(of: "session.configure"))
+    let activate = try XCTUnwrap(log.index(of: "session.activate"))
+    XCTAssertEqual(permission, 0, "nothing may run before the permission check: \(log.all)")
+    XCTAssertLessThan(permission, configure)
+    XCTAssertLessThan(permission, activate)
+    XCTAssertEqual(controller.state, .running)
+  }
+
+  func testDeniedMicrophoneFailsStartCleanly() async {
+    make()
+    audioSession.microphonePermissionError = GlassesError.audioSession(MicrophonePermissionSource.deniedMessage)
+    do {
+      try await controller.start(options: GlassesStartOptions())
+      XCTFail("start should fail without microphone permission")
+    } catch let error as GlassesError {
+      XCTAssertEqual(error.code, "audio_session_failed")
+      XCTAssertEqual(error.message, "Microphone permission is off. Enable Microphone for CodePress in iOS Settings.")
+    } catch {
+      XCTFail("unexpected \(error)")
+    }
+    // Nothing was configured, activated, recorded or streamed.
+    XCTAssertNil(log.index(of: "session.configure"))
+    XCTAssertNil(log.index(of: "session.activate"))
+    XCTAssertNil(log.index(of: "audio.start"))
+    XCTAssertNil(log.index(of: "camera.start"))
+    XCTAssertFalse(audio.isRunning)
+    XCTAssertFalse(audioSession.isActive)
+    // The usual start_failed teardown, so JS sees idle and the controller can start again.
+    XCTAssertEqual(controller.state, .idle)
+    XCTAssertEqual(recorder.states, ["starting", "idle"])
+    XCTAssertEqual(recorder.events(ofType: "state").last?["reason"] as? String, "start_failed")
+    audioSession.microphonePermissionError = nil
+    let restarted = try? await controller.start(options: GlassesStartOptions())
+    XCTAssertNotNil(restarted)
+    XCTAssertEqual(controller.state, .running)
+  }
+
+  func testMicrophonePermissionSourceAsksOnlyWhenUndetermined() async throws {
+    final class Asked: @unchecked Sendable { var count = 0 }
+    let asked = Asked()
+
+    let granted = MicrophonePermissionSource(current: { .granted }, request: { asked.count += 1; return false })
+    try await granted.ensureGranted()
+    XCTAssertEqual(asked.count, 0)
+
+    let denied = MicrophonePermissionSource(current: { .denied }, request: { asked.count += 1; return true })
+    do {
+      try await denied.ensureGranted()
+      XCTFail("denied permission must throw")
+    } catch let error as GlassesError {
+      XCTAssertEqual(error, .audioSession(MicrophonePermissionSource.deniedMessage))
+    }
+    XCTAssertEqual(asked.count, 0, "a denied permission is not asked again")
+
+    let allows = MicrophonePermissionSource(current: { .undetermined }, request: { asked.count += 1; return true })
+    try await allows.ensureGranted()
+    XCTAssertEqual(asked.count, 1)
+
+    let refuses = MicrophonePermissionSource(current: { .undetermined }, request: { asked.count += 1; return false })
+    do {
+      try await refuses.ensureGranted()
+      XCTFail("refusing the prompt must throw")
+    } catch let error as GlassesError {
+      XCTAssertEqual(error, .audioSession(MicrophonePermissionSource.deniedMessage))
+    }
+    XCTAssertEqual(asked.count, 2)
+  }
+
+  // MARK: Voice audio engine locking
+
+  func testVoiceAudioEngineDoesNotHoldItsLockWhileStartingTheEngine() throws {
+    let engine = VoiceAudioEngine()
+    var lockFreeAtEngineStart: Bool?
+    engine.willStartEngine = { [unowned engine] in lockFreeAtEngineStart = engine.isLockFreeForTesting }
+    defer { engine.stop() }
+    do {
+      try engine.start(micChunkMs: 40) { _ in }
+    } catch let error as GlassesError where error.code == "audio_engine_failed" {
+      // The hook still ran; only the hardware start is unavailable here.
+      XCTAssertEqual(lockFreeAtEngineStart, true)
+      throw XCTSkip("This simulator cannot start an audio engine: \(error.message)")
+    }
+    XCTAssertEqual(lockFreeAtEngineStart, true, "AVAudioEngine prepare/start must run without the state lock held")
+    XCTAssertTrue(engine.isRunning)
+    XCTAssertTrue(engine.isLockFreeForTesting)
+    engine.stop()
+    XCTAssertFalse(engine.isRunning)
+    XCTAssertFalse(engine.micActive)
+  }
+
+  func testVoiceAudioEngineStopDuringStartWins() throws {
+    let engine = VoiceAudioEngine()
+    // stop() takes the state lock: it would deadlock here if start() held it.
+    engine.willStartEngine = { [unowned engine] in engine.stop() }
+    do {
+      try engine.start(micChunkMs: 40) { _ in }
+    } catch let error as GlassesError where error.code == "audio_engine_failed" {
+      throw XCTSkip("This simulator cannot start an audio engine: \(error.message)")
+    }
+    XCTAssertFalse(engine.isRunning, "a start that stop() overtook must not leave the engine running")
+    XCTAssertFalse(engine.micActive)
+    engine.willStartEngine = nil
+    try engine.start(micChunkMs: 40) { _ in }
+    XCTAssertTrue(engine.isRunning, "the engine can start again afterwards")
+    engine.stop()
   }
 
   func testSecondStartIsRejected() async throws {

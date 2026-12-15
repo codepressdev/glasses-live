@@ -237,6 +237,66 @@ describe("LiveDeviceAdapter conformance", () => {
     expect(adapter.getSessionState()).toBe("idle");
   });
 
+  it("starts cleanly when native reports running before start() resolves", async () => {
+    const { native, adapter, events, glassesEvents } = setup();
+    const nativeStart = native.start;
+    // The native controller emits `starting` and `running` before it returns its result.
+    native.start = async (options) => {
+      native.emit("onDeviceEvent", { type: "state", state: "starting" });
+      await Promise.resolve();
+      native.emit("onDeviceEvent", { type: "state", state: "running" });
+      return nativeStart(options);
+    };
+    await expect(adapter.startSession()).resolves.toBeUndefined();
+    expect(adapter.getSessionState()).toBe("running");
+    expect(glassesEvents.filter((e) => e.type === "state").map((e) => e.state)).toEqual(["starting", "running"]);
+    expect(glassesEvents.find((e) => e.type === "started")).toMatchObject({ hfpLeadMs: 2000, videoStarted: true });
+    expect(events).toEqual([]);
+  });
+
+  it("surfaces the native start error without asking the host to stop", async () => {
+    const { native, adapter, events } = setup();
+    // The native controller emits `idle` / `start_failed` before its promise rejects.
+    native.start = async () => {
+      native.emit("onDeviceEvent", { type: "state", state: "starting" });
+      await Promise.resolve();
+      native.emit("onDeviceEvent", { type: "state", state: "idle", reason: "start_failed" });
+      throw new Error("audio_session_failed: Microphone permission is off.");
+    };
+    await expect(adapter.startSession()).rejects.toThrow("audio_session_failed: Microphone permission is off.");
+    expect(events.filter((e) => e.type === "session.stop.requested")).toEqual([]);
+    expect(adapter.getSessionState()).toBe("idle");
+    // A later start is not blocked by the failed one.
+    native.start = createFakeNative().start;
+    await adapter.startSession();
+    expect(adapter.getSessionState()).toBe("running");
+  });
+
+  it("still fails the start and asks the host to stop when the hinges close while starting", async () => {
+    const { native, adapter, events } = setup();
+    const nativeStart = native.start;
+    native.start = async (options) => {
+      native.emit("onDeviceEvent", { type: "state", state: "starting" });
+      await Promise.resolve();
+      native.emit("onDeviceEvent", { type: "hinges_closed" });
+      return nativeStart(options);
+    };
+    await expect(adapter.startSession()).rejects.toThrow("The glasses session ended while starting.");
+    expect(events).toEqual([{ type: "session.stop.requested" }]);
+  });
+
+  it("fails the start when the hinges close and native then reports running", async () => {
+    const { native, adapter, events } = setup();
+    const nativeStart = native.start;
+    native.start = async (options) => {
+      native.emit("onDeviceEvent", { type: "hinges_closed" });
+      native.emit("onDeviceEvent", { type: "state", state: "running" });
+      return nativeStart(options);
+    };
+    await expect(adapter.startSession()).rejects.toThrow("The glasses session ended while starting.");
+    expect(events).toEqual([{ type: "session.stop.requested" }]);
+  });
+
   it("removes native listeners on disconnect", async () => {
     const { native, adapter, events } = setup();
     await adapter.connect();

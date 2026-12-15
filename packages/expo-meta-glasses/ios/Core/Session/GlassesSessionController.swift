@@ -51,6 +51,7 @@ struct GlassesStartResult {
 /// Runs one glasses session.
 ///
 /// Start order (each step completes before the next):
+///   0. iOS microphone permission checked (and requested once if undetermined);
 ///   1. audio session `.playAndRecord` / `.voiceChat` / Bluetooth HFP, activated,
 ///      glasses mic preferred, voice audio engine started (opens the HFP link);
 ///   2. route polled for at least `hfpSettleMs`, then checked: if the mic or
@@ -118,6 +119,11 @@ final class GlassesSessionController {
     emitState(.starting, reason: nil)
 
     do {
+      // 0. Recording permission first: without it the voice engine's input
+      //    node reports no format and the session cannot hear the user.
+      try await audioSession.ensureMicrophonePermission()
+      try checkStillStarting(gen)
+
       // 1. Bluetooth HFP voice session, before anything touches the camera.
       try audioSession.configureForGlassesVoice()
       try audioSession.activate()

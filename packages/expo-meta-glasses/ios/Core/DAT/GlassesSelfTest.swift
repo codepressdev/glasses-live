@@ -93,7 +93,8 @@ enum GlassesSelfTest {
         recorder = Recorder()
         let rec = recorder
         controller = GlassesSessionController(
-          audioSession: SystemAudioSession(), audio: InjectedOnlyAudio(), camera: DATGlassesCameraSource(),
+          audioSession: SystemAudioSession(microphonePermission: .notRequired), audio: InjectedOnlyAudio(),
+          camera: DATGlassesCameraSource(),
           emit: { rec.record($0) })
         start = try await controller.start(options: options)
       }

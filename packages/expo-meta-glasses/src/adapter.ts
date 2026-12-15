@@ -179,6 +179,14 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
   let stoppingLocally = false;
   /** One `session.stop.requested` per session. */
   let stopRequested = false;
+  /** True while `startSession()` awaits the native `start()`. */
+  let startInFlight = false;
+  /**
+   * Set when the session ended (hinges closed, or a device-side stop) while
+   * the native `start()` was still in flight. A native `start_failed` does not
+   * count: the rejected `start()` carries the real error to the caller.
+   */
+  let endedDuringStart = false;
 
   const playback = new PlaybackTracker();
   let progressTimer: ReturnType<typeof setInterval> | null = null;
@@ -273,6 +281,12 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
         sessionState = next as MetaGlassesSessionState;
         if (next === "idle" || next === "stopping") {
           resetPlayback();
+          // Native reports a failed start as `idle` / `start_failed` just before
+          // its `start()` promise rejects. That rejection reaches the caller of
+          // `startSession()` with the real error; asking the host to stop here
+          // would reset it first and hide that error.
+          if (event.reason === "start_failed") break;
+          if (startInFlight) endedDuringStart = true;
           if (wasActive) requestStopFromDevice();
         }
         break;
@@ -280,6 +294,7 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       case "hinges_closed":
         // Native capture is already stopping; ask the host session to stop too.
         resetPlayback();
+        if (startInFlight) endedDuringStart = true;
         requestStopFromDevice();
         break;
       case "error":
@@ -407,16 +422,25 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       subscribe(module);
       resetPlayback();
       stopRequested = false;
+      endedDuringStart = false;
       setSessionState("starting");
       let result: MetaGlassesStartResult;
+      startInFlight = true;
       try {
         result = await module.start({ ...options.startOptions, ...startOptions });
       } catch (error) {
         setSessionState("idle", "start_failed");
         throw error;
+      } finally {
+        startInFlight = false;
       }
-      // The glasses may have been folded while starting.
-      if ((sessionState as MetaGlassesSessionState) !== "starting") throw new Error("The glasses session ended while starting.");
+      // Native announces `running` before its `start()` resolves, so both
+      // `starting` and `running` mean the session is up. The glasses may
+      // still have been folded (or stopped) while starting.
+      const state = sessionState as MetaGlassesSessionState;
+      if (endedDuringStart || (state !== "starting" && state !== "running")) {
+        throw new Error("The glasses session ended while starting.");
+      }
       setSessionState("running");
       glassesListeners.emit({ type: "started", ...result });
     },
