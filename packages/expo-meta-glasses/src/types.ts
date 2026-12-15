@@ -12,7 +12,7 @@
 export type Unsubscribe = () => void;
 
 /** What kind of hardware an adapter drives. */
-export type LiveDeviceKind = "glasses" | "audio" | "camera" | "robot" | "sensor" | "phone" | "other";
+export type LiveDeviceKind = "glasses" | "audio" | "camera" | "robot" | "sensor" | "phone" | "desktop" | "other";
 
 /** JSON-schema-ish description of an on-device action a model may call. */
 export interface DeviceToolSpec {

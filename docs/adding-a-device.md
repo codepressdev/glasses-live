@@ -25,7 +25,7 @@ The code below is copied from [`examples/adding-a-device/src`](../examples/addin
 
 | Member | Rule |
 | --- | --- |
-| `id`, `kind`, `label` | `kind` is `glasses`, `audio`, `camera`, `robot`, `sensor`, `phone` or `other`. It shows in disclosure and logs. |
+| `id`, `kind`, `label` | `kind` is `glasses`, `audio`, `camera`, `robot`, `sensor`, `phone`, `desktop` (a computer whose screen is the video and whose input is the device tools) or `other`. It shows in disclosure and logs. |
 | `capabilities` | Declare honestly. `audioIn`, `audioOut`, `videoIn` and `sensorIn` switch whole pipeline stages on or off. List `deviceTools` here too. |
 | `connect()` / `disconnect()` | Link up and tear down. Emit `connected` and `disconnected` through `onEvent`. Connecting must not start capture. |
 | `startSession()` | **The only place capture may begin.** The session calls it after an explicit user action. Anything the adapter emits before the session is live is dropped, so send sensor values from change callbacks or a timer, not once at start. |

@@ -31,7 +31,7 @@ export const TOOL_TIMEOUT_MS = 15_000;
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
-export type LiveDeviceKind = "glasses" | "audio" | "camera" | "robot" | "sensor" | "phone" | "other";
+export type LiveDeviceKind = "glasses" | "audio" | "camera" | "robot" | "sensor" | "phone" | "desktop" | "other";
 
 /** JSON-schema-ish description of an on-device action the model may call. */
 export interface DeviceToolSpec {
