@@ -20,6 +20,9 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     self.deviceWaitTimeout = deviceWaitTimeout
   }
 
+  /// Toolkit objects (`Wearables`, `DeviceSession`, `Stream`) are set up on
+  /// the main actor, as Meta's own camera sample does. Waiting, frame
+  /// delivery and every handler stay off the main thread.
   func start(config: CameraStartConfig, handlers: GlassesCameraHandlers) async throws {
     try DATToolkit.configureIfNeeded()
     let wearables = Wearables.shared
@@ -29,7 +32,7 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     // Glasses show up a moment after their link comes up (powered on and
     // unfolded). One selector watches for them; wait until it has an active
     // device, then create the session from that same selector.
-    let selector = AutoDeviceSelector(wearables: wearables)
+    let selector = await MainActor.run { AutoDeviceSelector(wearables: wearables) }
     lock.locked { self.selector = selector }
     let deadline = Date().addingTimeInterval(deviceWaitTimeout)
     while selector.activeDevice == nil && Date() < deadline && !Task.isCancelled {
@@ -38,7 +41,7 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     let session: DeviceSession
     while true {
       do {
-        session = try wearables.createSession(deviceSelector: selector)
+        session = try await MainActor.run { try wearables.createSession(deviceSelector: selector) }
         break
       } catch {
         if Date() >= deadline || Task.isCancelled {
@@ -54,18 +57,25 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     }
     lock.locked { self.session = session }
 
-    // Subscribe before start() so no transition is missed.
-    let states = session.stateStream()
+    // Subscribe before start() so no transition or error is missed.
+    let states = Self.phases(session.stateStream())
+    let latestError = LatestErrorBox()
     session.errorPublisher.listen { error in
+      latestError.set(error.description)
       handlers.onError("device_session_error", error.description)
     }.store(in: tokens)
 
     do {
-      try session.start()
+      try await MainActor.run { try session.start() }
     } catch {
       throw GlassesError.camera("Could not start the glasses session: \(DATToolkit.describe(error))")
     }
-    try await Self.waitUntilStarted(states, timeout: startTimeout)
+    try await DeviceSessionStartGate.waitUntilStarted(
+      states: states,
+      current: { Self.phase(session.state) },
+      latestError: latestError,
+      timeout: startTimeout
+    )
 
     if let device = session.device ?? wearables.deviceForIdentifier(session.deviceId) {
       handlers.onDeviceStatus(Self.status(from: device))
@@ -81,7 +91,7 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     )
     let added: Camera?
     do {
-      added = try session.addCamera(config: streamConfig)
+      added = try await MainActor.run { try session.addCamera(config: streamConfig) }
     } catch {
       throw GlassesError.camera("Could not attach the glasses camera: \(DATToolkit.describe(error))")
     }
@@ -104,7 +114,7 @@ final class DATGlassesCameraSource: GlassesCameraSource {
         handlers.onError(Self.code(for: error), error.description)
       }
     }.store(in: tokens)
-    stream.start()
+    await MainActor.run { stream.start() }
   }
 
   func stop() {
@@ -164,25 +174,24 @@ final class DATGlassesCameraSource: GlassesCameraSource {
     }
   }
 
-  private static func waitUntilStarted(_ states: AsyncStream<DeviceSessionState>, timeout: TimeInterval) async throws {
-    let started = await withTaskGroup(of: Bool.self) { group -> Bool in
-      group.addTask {
-        for await state in states {
-          if state == .started { return true }
-          if state == .stopped { return false }
-        }
-        return false
-      }
-      group.addTask {
-        try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+  static func phase(_ state: DeviceSessionState) -> DeviceSessionPhase {
+    switch state {
+    case .idle: return .idle
+    case .starting: return .starting
+    case .started: return .started
+    case .paused: return .paused
+    case .stopping: return .stopping
+    case .stopped: return .stopped
     }
-    if !started {
-      throw GlassesError.camera("The glasses did not start a session. Are they on, unfolded and registered?")
+  }
+
+  private static func phases(_ states: AsyncStream<DeviceSessionState>) -> AsyncStream<DeviceSessionPhase> {
+    return AsyncStream { continuation in
+      let task = Task {
+        for await state in states { continuation.yield(phase(state)) }
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in task.cancel() }
     }
   }
 }

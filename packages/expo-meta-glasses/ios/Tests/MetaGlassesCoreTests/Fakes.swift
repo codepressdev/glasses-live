@@ -72,6 +72,14 @@ final class FakeAudioSession: AudioSessionControlling {
     self.route = route
   }
 
+  /// When set, `ensureMicrophonePermission()` throws it (permission off).
+  var microphonePermissionError: Error?
+
+  func ensureMicrophonePermission() async throws {
+    log.record("session.micPermission")
+    if let error = microphonePermissionError { throw error }
+  }
+
   func configureForGlassesVoice() throws { log.record("session.configure") }
 
   func activate() throws {

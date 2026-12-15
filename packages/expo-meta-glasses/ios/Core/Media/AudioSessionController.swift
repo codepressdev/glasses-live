@@ -4,6 +4,9 @@ import Foundation
 /// The parts of `AVAudioSession` the session controller drives. A protocol so
 /// tests can record call order without touching real audio hardware.
 protocol AudioSessionControlling: AnyObject {
+  /// Makes sure iOS lets this app record: asks when the user has not been
+  /// asked yet, and throws `GlassesError.audioSession` when it is off.
+  func ensureMicrophonePermission() async throws
   /// `.playAndRecord` + `.voiceChat` + Bluetooth hands-free.
   func configureForGlassesVoice() throws
   func activate() throws
@@ -16,9 +19,71 @@ protocol AudioSessionControlling: AnyObject {
   func deactivate()
 }
 
+extension AudioSessionControlling {
+  /// Fakes and audio-less sessions need no microphone permission.
+  func ensureMicrophonePermission() async throws {}
+}
+
+/// The app's iOS record permission.
+enum MicrophonePermission: Equatable {
+  case undetermined
+  case denied
+  case granted
+}
+
+/// Reads and requests the record permission. A value so tests and audio-less
+/// sessions can stand in for iOS.
+struct MicrophonePermissionSource {
+  var current: () -> MicrophonePermission
+  /// Shows the iOS prompt; resolves `true` when the user allows recording.
+  var request: () async -> Bool
+
+  /// The real permission (`AVAudioApplication`, iOS 17+).
+  static let system = MicrophonePermissionSource(
+    current: {
+      switch AVAudioApplication.shared.recordPermission {
+      case .granted: return .granted
+      case .denied: return .denied
+      default: return .undetermined
+      }
+    },
+    request: {
+      // Without a usage description iOS terminates the app instead of asking.
+      guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else { return false }
+      return await AVAudioApplication.requestRecordPermission()
+    }
+  )
+
+  /// For sessions that never open the microphone (injected audio only, tests).
+  static let notRequired = MicrophonePermissionSource(current: { .granted }, request: { true })
+
+  static let deniedMessage = "Microphone permission is off. Enable Microphone for CodePress in iOS Settings."
+
+  /// Returns when recording is allowed; asks once when undetermined; throws otherwise.
+  func ensureGranted() async throws {
+    switch current() {
+    case .granted:
+      return
+    case .denied:
+      throw GlassesError.audioSession(Self.deniedMessage)
+    case .undetermined:
+      guard await request() else { throw GlassesError.audioSession(Self.deniedMessage) }
+    }
+  }
+}
+
 /// The real audio session.
 final class SystemAudioSession: AudioSessionControlling {
   private var session: AVAudioSession { AVAudioSession.sharedInstance() }
+  private let microphonePermission: MicrophonePermissionSource
+
+  init(microphonePermission: MicrophonePermissionSource = .system) {
+    self.microphonePermission = microphonePermission
+  }
+
+  func ensureMicrophonePermission() async throws {
+    try await microphonePermission.ensureGranted()
+  }
 
   /// Hands-free Bluetooth (HFP) is what carries the glasses' microphone.
   static var categoryOptions: AVAudioSession.CategoryOptions {

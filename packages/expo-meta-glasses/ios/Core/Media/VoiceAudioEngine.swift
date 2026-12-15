@@ -27,7 +27,14 @@ final class VoiceAudioEngine: VoiceAudioControlling {
   private var chunker: PCMChunker?
   private var onChunk: ((Data) -> Void)?
   private var configObserver: NSObjectProtocol?
+  /// Set while `start()` builds the engine outside `lock`.
+  private var starting = false
+  /// Bumped by every `start()` and `stop()`, so a start that `stop()` overtook is discarded.
+  private var startToken = 0
   private(set) var micActive = false
+
+  /// Test hook: runs just before `AVAudioEngine.prepare()` / `start()`.
+  var willStartEngine: (() -> Void)?
 
   /// Optional: called when the engine restarts or fails after an audio configuration change.
   var onConfigurationChange: ((Error?) -> Void)?
@@ -39,48 +46,99 @@ final class VoiceAudioEngine: VoiceAudioControlling {
   }
 
   func start(micChunkMs: Int, onChunk: @escaping (Data) -> Void) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    guard engine == nil else { return }
-
-    let engine = AVAudioEngine()
+    // `lock` guards state only. It is never held while touching
+    // `AVAudioEngine`: CoreAudio can call the input tap (which takes `lock`)
+    // synchronously from `installTap` / `prepare` / `start`, so holding it
+    // there can deadlock the audio thread against this one.
     let chunker = PCMChunker(sampleRate: PCM.micSampleRate, chunkMs: max(10, micChunkMs))
     let converter = PCMConverter(outputFormat: PCM.int16Format(sampleRate: PCM.micSampleRate))
-    self.chunker = chunker
-    self.converter = converter
-    self.onChunk = onChunk
+    let token: Int? = lock.locked {
+      guard self.engine == nil, !self.starting else { return nil }
+      self.starting = true
+      self.startToken += 1
+      self.chunker = chunker
+      self.converter = converter
+      self.onChunk = onChunk
+      return self.startToken
+    }
+    guard let token = token else { return }
 
+    let newEngine = AVAudioEngine()
     var micError: Error?
     do {
-      try installMicrophone(on: engine, converter: converter)
+      try installMicrophone(on: newEngine, converter: converter)
     } catch {
       micError = error
     }
+    let micActive = micError == nil
     #if !targetEnvironment(simulator)
-    if let micError = micError { throw micError }
+    if let micError = micError {
+      abandonStart(token: token)
+      throw micError
+    }
     #endif
     // On the simulator a missing input device is not fatal: injected WAV
     // audio still flows through the same chunk path.
-    micActive = micError == nil
 
-    let playback = PCMPlaybackQueue(engine: engine)
-    engine.prepare()
+    let playback = PCMPlaybackQueue(engine: newEngine)
+    willStartEngine?()
+    newEngine.prepare()
     do {
-      try engine.start()
+      try newEngine.start()
     } catch {
-      if micActive { engine.inputNode.removeTap(onBus: 0) }
+      if micActive { newEngine.inputNode.removeTap(onBus: 0) }
+      abandonStart(token: token)
       throw GlassesError.audioEngine("Could not start the audio engine: \(error.localizedDescription)")
     }
-    self.engine = engine
-    self.playback = playback
 
-    configObserver = NotificationCenter.default.addObserver(
+    let committed: Bool = lock.locked {
+      // stop() ran while the engine was starting: it already cleared the state.
+      guard self.starting, self.startToken == token else { return false }
+      self.starting = false
+      self.engine = newEngine
+      self.playback = playback
+      self.micActive = micActive
+      return true
+    }
+    guard committed else {
+      playback.stop()
+      if micActive { newEngine.inputNode.removeTap(onBus: 0) }
+      newEngine.stop()
+      return
+    }
+
+    let observer = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange,
-      object: engine,
+      object: newEngine,
       queue: nil
     ) { [weak self] _ in
       self?.handleConfigurationChange()
     }
+    let keep: Bool = lock.locked {
+      guard self.engine === newEngine else { return false }
+      self.configObserver = observer
+      return true
+    }
+    if !keep { NotificationCenter.default.removeObserver(observer) }
+  }
+
+  /// Clears what a failed `start()` set up, unless `stop()` already did.
+  private func abandonStart(token: Int) {
+    lock.locked {
+      guard starting, startToken == token else { return }
+      starting = false
+      chunker = nil
+      converter = nil
+      onChunk = nil
+      micActive = false
+    }
+  }
+
+  /// True when no thread holds the state lock (tests).
+  var isLockFreeForTesting: Bool {
+    guard lock.try() else { return false }
+    lock.unlock()
+    return true
   }
 
   private func installMicrophone(on engine: AVAudioEngine, converter: PCMConverter) throws {
@@ -149,6 +207,8 @@ final class VoiceAudioEngine: VoiceAudioControlling {
     self.configObserver = nil
     let hadMic = micActive
     micActive = false
+    starting = false
+    startToken += 1
     lock.unlock()
 
     if let observer = observer { NotificationCenter.default.removeObserver(observer) }
