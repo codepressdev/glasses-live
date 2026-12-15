@@ -83,8 +83,12 @@ enum GlassesSelfTest {
       var start: GlassesStartResult
       do {
         let rec = recorder
+        // The self-test runs unattended (CI simulators): it must never wait on
+        // the iOS microphone prompt. Without permission the engine fails and
+        // the injected-audio fallback below takes over.
         controller = GlassesSessionController(
-          audioSession: SystemAudioSession(), audio: VoiceAudioEngine(), camera: DATGlassesCameraSource(),
+          audioSession: SystemAudioSession(microphonePermission: .notRequired), audio: VoiceAudioEngine(),
+          camera: DATGlassesCameraSource(),
           emit: { rec.record($0) })
         start = try await controller.start(options: options)
         result["voiceEngine"] = "real"
