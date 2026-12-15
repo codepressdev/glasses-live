@@ -101,6 +101,11 @@ describe("capability handshake", () => {
     expect(r.ok && r.message.type === "hello" && r.message.device?.capabilities).toEqual(DEFAULT_CAPABILITIES);
   });
 
+  it("accepts a desktop device", () => {
+    const r = decodeDeviceMessage(JSON.stringify({ type: "hello", protocol: 1, device: { id: "mac", kind: "desktop", name: "This machine" } }));
+    expect(r.ok && r.message.type === "hello" && r.message.device?.kind).toBe("desktop");
+  });
+
   it("fills omitted booleans individually", () => {
     expect(normalizeCapabilities({ videoIn: false })).toEqual({ audioIn: true, audioOut: true, videoIn: false, sensorIn: false });
   });

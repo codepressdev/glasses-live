@@ -13,7 +13,7 @@ import {
 
 export type DecodeResult<T> = { ok: true; message: T } | { ok: false; error: string };
 
-const DEVICE_KINDS: readonly LiveDeviceKind[] = ["glasses", "audio", "camera", "robot", "sensor", "phone", "other"];
+const DEVICE_KINDS: readonly LiveDeviceKind[] = ["glasses", "audio", "camera", "robot", "sensor", "phone", "desktop", "other"];
 
 type Obj = Record<string, unknown>;
 
