@@ -53,20 +53,20 @@ final class VoiceAudioEngine: VoiceAudioControlling {
     let chunker = PCMChunker(sampleRate: PCM.micSampleRate, chunkMs: max(10, micChunkMs))
     let converter = PCMConverter(outputFormat: PCM.int16Format(sampleRate: PCM.micSampleRate))
     let token: Int? = lock.locked {
-      guard engine == nil, !starting else { return nil }
-      starting = true
-      startToken += 1
+      guard self.engine == nil, !self.starting else { return nil }
+      self.starting = true
+      self.startToken += 1
       self.chunker = chunker
       self.converter = converter
       self.onChunk = onChunk
-      return startToken
+      return self.startToken
     }
     guard let token = token else { return }
 
-    let engine = AVAudioEngine()
+    let newEngine = AVAudioEngine()
     var micError: Error?
     do {
-      try installMicrophone(on: engine, converter: converter)
+      try installMicrophone(on: newEngine, converter: converter)
     } catch {
       micError = error
     }
@@ -80,43 +80,43 @@ final class VoiceAudioEngine: VoiceAudioControlling {
     // On the simulator a missing input device is not fatal: injected WAV
     // audio still flows through the same chunk path.
 
-    let playback = PCMPlaybackQueue(engine: engine)
+    let playback = PCMPlaybackQueue(engine: newEngine)
     willStartEngine?()
-    engine.prepare()
+    newEngine.prepare()
     do {
-      try engine.start()
+      try newEngine.start()
     } catch {
-      if micActive { engine.inputNode.removeTap(onBus: 0) }
+      if micActive { newEngine.inputNode.removeTap(onBus: 0) }
       abandonStart(token: token)
       throw GlassesError.audioEngine("Could not start the audio engine: \(error.localizedDescription)")
     }
 
     let committed: Bool = lock.locked {
       // stop() ran while the engine was starting: it already cleared the state.
-      guard starting, startToken == token else { return false }
-      starting = false
-      self.engine = engine
+      guard self.starting, self.startToken == token else { return false }
+      self.starting = false
+      self.engine = newEngine
       self.playback = playback
       self.micActive = micActive
       return true
     }
     guard committed else {
       playback.stop()
-      if micActive { engine.inputNode.removeTap(onBus: 0) }
-      engine.stop()
+      if micActive { newEngine.inputNode.removeTap(onBus: 0) }
+      newEngine.stop()
       return
     }
 
     let observer = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange,
-      object: engine,
+      object: newEngine,
       queue: nil
     ) { [weak self] _ in
       self?.handleConfigurationChange()
     }
     let keep: Bool = lock.locked {
-      guard self.engine === engine else { return false }
-      configObserver = observer
+      guard self.engine === newEngine else { return false }
+      self.configObserver = observer
       return true
     }
     if !keep { NotificationCenter.default.removeObserver(observer) }
