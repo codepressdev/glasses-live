@@ -315,14 +315,20 @@ final class AudioRouteChangeTests: XCTestCase {
     let tapBefore = engine.tapFormat
     XCTAssertEqual(engine.micActive, tapBefore != nil)
 
+    // Real AVAudioEngineConfigurationChange notifications can also arrive on CI
+    // simulators while this runs; they take the same recovery path, so count
+    // relative to a baseline.
+    let reportLock = NSLock()
     var reports: [Error?] = []
-    engine.onConfigurationChange = { reports.append($0) }
+    engine.onConfigurationChange = { error in reportLock.locked { reports.append(error) } }
+    let before = engine.configurationChanges
     engine.simulateConfigurationChangeForTesting()
     engine.simulateConfigurationChangeForTesting()
 
-    XCTAssertEqual(engine.configurationChanges, 2)
-    XCTAssertEqual(reports.count, 2)
-    XCTAssertTrue(reports.allSatisfy { $0 == nil }, "\(reports)")
+    XCTAssertGreaterThanOrEqual(engine.configurationChanges, before + 2)
+    let seen = reportLock.locked { reports }
+    XCTAssertGreaterThanOrEqual(seen.count, 2)
+    XCTAssertTrue(seen.allSatisfy { $0 == nil }, "\(seen)")
     XCTAssertTrue(engine.isRunning)
     XCTAssertTrue(engine.engineIsRunningForTesting, "the engine is running again on the new route")
     XCTAssertTrue(engine.isLockFreeForTesting, "recovery must not leave the state lock held")
@@ -339,8 +345,9 @@ final class AudioRouteChangeTests: XCTestCase {
 
     // After stop(), a late configuration change does nothing.
     engine.stop()
+    let afterStop = engine.configurationChanges
     engine.simulateConfigurationChangeForTesting()
-    XCTAssertEqual(engine.configurationChanges, 2)
+    XCTAssertEqual(engine.configurationChanges, afterStop)
     XCTAssertFalse(engine.isRunning)
     XCTAssertTrue(engine.isLockFreeForTesting)
   }
@@ -354,6 +361,7 @@ final class AudioRouteChangeTests: XCTestCase {
     }
     // A host that stops the session from the change callback must not deadlock.
     let stopped = expectation(description: "stopped from callback")
+    stopped.assertForOverFulfill = false // a real route-change notification may also call back
     engine.onConfigurationChange = { [weak engine] _ in
       engine?.stop()
       stopped.fulfill()
