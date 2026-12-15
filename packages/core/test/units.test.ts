@@ -4,6 +4,7 @@ import {
   bytesToBase64,
   bytesToPcm16,
   ClauseChunker,
+  DEFAULT_VAD_OPTIONS,
   encodeWav,
   EnergyVad,
   heardPrefix,
@@ -52,6 +53,9 @@ describe("PCM helpers", () => {
   });
 });
 
+/** A 300 Hz sine whose RMS level is `dbfs`. */
+const level = (ms: number, dbfs: number) => tone(ms, Math.round(32768 * Math.SQRT2 * 10 ** (dbfs / 20)));
+
 describe("EnergyVad", () => {
   it("reports speech within 50 ms of its onset and ends after the hangover", () => {
     const vad = new EnergyVad({ hangoverMs: 400 });
@@ -71,6 +75,68 @@ describe("EnergyVad", () => {
     vad.process(silence(200));
     expect(vad.process(Int16Array.from({ length: 160 }, () => 20000))).toEqual([]);
     expect(vad.process(silence(100))).toEqual([]);
+  });
+
+  it("uses HFP-friendly defaults", () => {
+    expect(DEFAULT_VAD_OPTIONS).toMatchObject({ minSpeechDbfs: -38, startFrames: 3, maxUtteranceMs: 15_000, noiseFloorMinDbfs: -65, noiseFloorMaxDbfs: -20 });
+  });
+
+  it("survives all-zero HFP startup frames, ignores -42 dBFS room noise and still hears -22 dBFS speech", () => {
+    const vad = new EnergyVad();
+    expect(vad.process(silence(500))).toEqual([]);
+    expect(vad.noiseFloorDbfs).toBeGreaterThanOrEqual(-65);
+    expect(vad.process(level(1000, -42))).toEqual([]);
+    expect(vad.noiseFloorDbfs).toBeGreaterThanOrEqual(-65);
+    expect(vad.noiseFloorDbfs).toBeLessThanOrEqual(-20);
+    const started = vad.process(level(300, -22));
+    expect(started).toEqual([{ type: "speech_started", atMs: 1530 }]);
+    const ended = vad.process(level(1000, -42));
+    expect(ended).toHaveLength(1);
+    expect(ended[0]!.type).toBe("speech_ended");
+    expect(ended[0]!.atMs - 1800).toBeGreaterThanOrEqual(600);
+    expect(ended[0]!.atMs - 1800).toBeLessThan(700);
+    expect(vad.isSpeaking).toBe(false);
+  });
+
+  it("does not trigger on two-frame clicks", () => {
+    const vad = new EnergyVad();
+    vad.process(silence(200));
+    expect(vad.process(level(20, -10))).toEqual([]);
+    expect(vad.process(silence(200))).toEqual([]);
+  });
+
+  it("caps an utterance at maxUtteranceMs in continuous noise and then recovers", () => {
+    const vad = new EnergyVad();
+    vad.process(silence(200));
+    const events = [];
+    for (let i = 0; i < 60; i++) events.push(...vad.process(level(1000, -25)));
+    const first = events.findIndex((e) => e.type === "speech_ended");
+    expect(events[0]?.type).toBe("speech_started");
+    expect(first).toBe(1);
+    expect(events[1]!.atMs - events[0]!.atMs).toBeCloseTo(15_000, -1);
+    // The floor rises toward the steady noise so it stops counting as speech.
+    expect(events.filter((e) => e.type === "speech_started").length).toBeLessThanOrEqual(3);
+    expect(events.at(-1)?.type).toBe("speech_ended");
+    expect(vad.isSpeaking).toBe(false);
+    // Louder speech over the noise is still heard.
+    expect(vad.process(level(200, -8)).map((e) => e.type)).toEqual(["speech_started"]);
+  });
+
+  it("forceEnd() ends an utterance in progress", () => {
+    const vad = new EnergyVad();
+    expect(vad.forceEnd()).toBeNull();
+    vad.process(silence(100));
+    vad.process(tone(200));
+    expect(vad.isSpeaking).toBe(true);
+    expect(vad.forceEnd()).toEqual({ type: "speech_ended", atMs: 300 });
+    expect(vad.isSpeaking).toBe(false);
+    expect(vad.forceEnd()).toBeNull();
+  });
+
+  it("still accepts explicit legacy options", () => {
+    const vad = new EnergyVad({ minSpeechDbfs: -45, startFrames: 2, maxUtteranceMs: 0 });
+    vad.process(silence(200));
+    expect(vad.process(level(20, -30)).map((e) => e.type)).toEqual(["speech_started"]);
   });
 });
 

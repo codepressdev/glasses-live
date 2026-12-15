@@ -1,5 +1,6 @@
 import { MAX_HISTORY_IMAGES, MIC_SAMPLE_RATE, SPEAKER_SAMPLE_RATE } from "@glasses-live/protocol";
 import { ClauseChunker, heardPrefix, type ClauseChunkerOptions } from "../chunker.js";
+import { HttpError } from "../http.js";
 import { errorKind } from "../logger.js";
 import { pruneImages } from "../llm/history.js";
 import type { ChatMessage, ChatPart, ChatToolCall, VisionLlmAdapter } from "../llm/types.js";
@@ -48,6 +49,11 @@ interface Turn {
   stage: "stt" | "llm" | "tts";
 }
 
+interface Utterance {
+  clip: Int16Array;
+  context: TurnContext;
+}
+
 interface SpeakQueue {
   chain: Promise<void>;
   error: unknown;
@@ -62,6 +68,10 @@ interface SpeakQueue {
  * Clause N is synthesised as soon as it is complete, while the model is
  * still writing clause N+1. Barge-in aborts every in-flight request through
  * one `AbortController` and keeps only the spoken prefix in history.
+ *
+ * An utterance that ends while a turn is still in flight (and was not
+ * interrupted) waits for that turn and then runs as the next turn, so a noise
+ * blip during transcription can never discard the user's request.
  */
 export class ComposedTurnDriver implements ModelDriver {
   readonly lane = "composed" as const;
@@ -74,7 +84,9 @@ export class ComposedTurnDriver implements ModelDriver {
   private preRollSamples = 0;
   private utterance: Int16Array[] | null = null;
   private pendingContext: TurnContext = { images: [], notes: [] };
-  private carry: { clip: Int16Array; context: TurnContext } | null = null;
+  private carry: Utterance | null = null;
+  /** Utterance that ended while a turn was in flight; runs when that turn ends. */
+  private queued: Utterance | null = null;
   private history: ChatMessage[] = [];
   private turn: Turn | null = null;
   private seq = 0;
@@ -102,6 +114,7 @@ export class ComposedTurnDriver implements ModelDriver {
     this.turn = null;
     this.utterance = null;
     this.carry = null;
+    this.queued = null;
     this.history = [];
     this.ctx = null;
   }
@@ -134,21 +147,25 @@ export class ComposedTurnDriver implements ModelDriver {
 
   speechEnded(): void {
     if (!this.utterance) return;
-    let clip = concatPcm(this.utterance);
-    let context = this.pendingContext;
+    const clip = concatPcm(this.utterance);
+    const context = this.pendingContext;
     this.utterance = null;
     this.pendingContext = { images: [], notes: [] };
+    if (durationMs(clip.length, MIC_SAMPLE_RATE) < (this.options.minUtteranceMs ?? 200)) {
+      // Too short to be a request on its own (cough, click); still glue it to
+      // audio kept from an interrupted transcription.
+      if (!this.carry) return;
+    }
+    let next: Utterance = { clip, context };
     if (this.carry) {
-      clip = concatPcm([this.carry.clip, clip]);
-      context = {
-        images: [...this.carry.context.images, ...context.images],
-        notes: [...this.carry.context.notes, ...context.notes],
-        ...((context.sensorsText ?? this.carry.context.sensorsText) ? { sensorsText: context.sensorsText ?? this.carry.context.sensorsText } : {}),
-      };
+      next = joinUtterances(this.carry, next);
       this.carry = null;
     }
-    if (durationMs(clip.length, MIC_SAMPLE_RATE) < (this.options.minUtteranceMs ?? 200)) return;
-    void this.runTurn(clip, context);
+    if (this.turnInFlight()) {
+      this.queued = this.queued ? joinUtterances(this.queued, next) : next;
+      return;
+    }
+    void this.runTurn(next.clip, next.context);
   }
 
   interrupt(info: InterruptInfo): void {
@@ -162,6 +179,7 @@ export class ComposedTurnDriver implements ModelDriver {
       this.carry = { clip: t.clip, context: t.context };
       ctx.emit({ type: "stage", turnId: t.id, stage: "stt", status: "aborted" });
       ctx.emit({ type: "state", state: "listening" });
+      this.runQueued();
       return;
     }
     const heard = ctx.audioOut ? this.spokenPrefix(t, info.playedMs) : t.text.trim();
@@ -171,6 +189,25 @@ export class ComposedTurnDriver implements ModelDriver {
     ctx.emit({ type: "transcript", turnId: t.id, role: "assistant", text: heard, final: true, interrupted: true });
     ctx.emit({ type: "response.done", responseSeq: t.seq });
     ctx.emit({ type: "state", state: "listening" });
+    this.runQueued();
+  }
+
+  /** A turn is running and has neither finished nor been interrupted. */
+  private turnInFlight(): boolean {
+    const t = this.turn;
+    return !!t && !t.finished && !t.interrupted;
+  }
+
+  /** Starts the utterance that ended during the previous turn, if any. */
+  private runQueued(): void {
+    if (!this.queued || !this.ctx || this.turnInFlight()) return;
+    let next = this.queued;
+    this.queued = null;
+    if (this.carry) {
+      next = joinUtterances(this.carry, next);
+      this.carry = null;
+    }
+    void this.runTurn(next.clip, next.context);
   }
 
   // -------------------------------------------------------------------------
@@ -228,12 +265,16 @@ export class ComposedTurnDriver implements ModelDriver {
       return this.fail(t, "stt", "stt_failed", err);
     }
     if (!live()) return;
-    ctx.emit({ type: "stage", turnId: t.id, stage: "stt", status: "completed" });
     if (!userText) {
+      // Nothing intelligible: tell the host so it can say "Didn't catch that".
       t.finished = true;
+      ctx.logger.info("composed.stt_empty", { audioMs: Math.round(durationMs(clip.length, MIC_SAMPLE_RATE)) });
+      ctx.emit({ type: "stage", turnId: t.id, stage: "stt", status: "empty" });
       ctx.emit({ type: "state", state: "listening" });
+      this.runQueued();
       return;
     }
+    ctx.emit({ type: "stage", turnId: t.id, stage: "stt", status: "completed" });
     ctx.emit({ type: "transcript", turnId: t.id, role: "user", text: userText, final: true });
 
     // 2. Build the user message: fresh images, notes, sensor state, then the words.
@@ -301,6 +342,7 @@ export class ComposedTurnDriver implements ModelDriver {
     if (finalText) ctx.emit({ type: "transcript", turnId: t.id, role: "assistant", text: finalText, final: true });
     ctx.emit({ type: "response.done", responseSeq: t.seq });
     ctx.emit({ type: "state", state: "listening" });
+    this.runQueued();
   }
 
   private enqueueSpeech(t: Turn, text: string, queue: SpeakQueue): void {
@@ -344,9 +386,12 @@ export class ComposedTurnDriver implements ModelDriver {
     ctx.logger.warn("composed.turn_failed", { stage, error: errorKind(err) });
     if (t.historyMark !== null) this.history.splice(t.historyMark);
     ctx.emit({ type: "stage", turnId: t.id, stage, status: "error" });
-    ctx.emit({ type: "error", code, message: `The ${{ stt: "transcription", llm: "model", tts: "speech" }[stage]} request failed` });
+    const what = { stt: "transcription", llm: "model", tts: "speech" }[stage];
+    const detail = errorDetail(err);
+    ctx.emit({ type: "error", code, message: detail ? `The ${what} request failed (${detail})` : `The ${what} request failed` });
     ctx.emit({ type: "response.done", responseSeq: t.seq });
     ctx.emit({ type: "state", state: "listening" });
+    this.runQueued();
   }
 
   private trimHistory(): void {
@@ -357,4 +402,46 @@ export class ComposedTurnDriver implements ModelDriver {
     while (cut < this.history.length && this.history[cut]?.role !== "user") cut++;
     this.history.splice(0, cut);
   }
+}
+
+function joinUtterances(a: Utterance, b: Utterance): Utterance {
+  const sensorsText = b.context.sensorsText ?? a.context.sensorsText;
+  return {
+    clip: concatPcm([a.clip, b.clip]),
+    context: {
+      images: [...a.context.images, ...b.context.images],
+      notes: [...a.context.notes, ...b.context.notes],
+      ...(sensorsText ? { sensorsText } : {}),
+    },
+  };
+}
+
+const MAX_ERROR_DETAIL = 120;
+
+/**
+ * A short, user-presentable reason for a failed request: the HTTP status, or
+ * the error message with anything secret-looking removed (bearer tokens, API
+ * keys, query strings, long opaque tokens). Never includes response bodies.
+ */
+export function errorDetail(err: unknown): string {
+  if (err instanceof HttpError) return `HTTP ${err.status}`;
+  if (!err || typeof err !== "object") return typeof err === "string" ? sanitizeErrorText(err) : "";
+  const status = (err as { status?: unknown }).status;
+  const message = (err as { message?: unknown }).message;
+  const text = typeof message === "string" ? sanitizeErrorText(message) : "";
+  if (typeof status === "number" && !text.includes(String(status))) return text ? `HTTP ${status}: ${text}` : `HTTP ${status}`;
+  return text;
+}
+
+function sanitizeErrorText(text: string): string {
+  let out = text
+    .replace(/\b(bearer|basic|token)\s+[^\s,;]+/gi, "$1 [redacted]")
+    .replace(/\b(api[_-]?key|key|token|secret|password|authorization|signature|sig)\s*[=:]\s*[^\s,;&]+/gi, "$1=[redacted]")
+    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1")
+    .replace(/\b(sk|pk|rk|xai|AIza)[-_A-Za-z0-9]{8,}/g, "[redacted]")
+    .replace(/\b[A-Za-z0-9+/_=-]{32,}\b/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (out.length > MAX_ERROR_DETAIL) out = `${out.slice(0, MAX_ERROR_DETAIL - 1).trimEnd()}…`;
+  return out;
 }

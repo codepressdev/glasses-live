@@ -70,7 +70,7 @@ device                                   host
 | type | fields |
 | --- | --- |
 | `state` | `state` (`ready`, `starting`, `listening`, `thinking`, `speaking`, `stopped`), `lane?`, `provider?`, `model?` |
-| `pipeline.stage` | `turnId`, `stage` (`vad`, `stt`, `llm`, `tts`, `realtime`, `tool`), `status` (`started`, `completed`, `aborted`, `error`), `atMs` |
+| `pipeline.stage` | `turnId`, `stage` (`vad`, `stt`, `llm`, `tts`, `realtime`, `tool`), `status` (`started`, `completed`, `aborted`, `error`, `empty`), `atMs`. A `vad` stage spans one user utterance heard by the local speech detector (`started` when the user starts talking, `completed` when the utterance is sent). `empty` ends an `stt` stage whose transcript was empty, so the device can say it did not catch that. |
 | `transcript` | `turnId`, `role` (`user` / `assistant`), `text`, `final`, `interrupted?` (on an interrupted reply, `text` is only what the user heard) |
 | `playback.flush` | `seq?`, `reason` (`barge_in`, `interrupt`, `stop`). Drop queued and playing audio for `seq` (or for everything) at once. |
 | `disclosure` | `provider`, `model`, `lane`, `deviceKind`, `framesSent`, `imageBytesSent`, `audioSecondsSent`, `sensorUpdatesSent`, `ttsCharsSent`, `lastFrameAgeMs` |
@@ -120,7 +120,7 @@ Device timestamps (`capturedAtMs`) must use the same epoch-millisecond clock as 
 
 ## Barge-in
 
-The host runs a local energy VAD on the 16 kHz mic stream, which reports speech within about 20–30 ms of audio. If the user starts speaking while a reply is being generated or played, the host:
+The host runs a local energy VAD on the 16 kHz mic stream, which reports speech within about 30–40 ms of audio. Its noise floor is clamped to −65…−20 dBFS, speech must be at least −38 dBFS, and an utterance is ended after 15 s even if sound never stops (`maxUtteranceMs`). If the user starts speaking while a reply is being spoken (the session is `speaking`, or reply audio is still playing), the host:
 
 1. sends `playback.flush` and stops forwarding audio for that response;
 2. interrupts the model:
@@ -130,6 +130,8 @@ The host runs a local energy VAD on the 16 kHz mic stream, which reports speech 
 3. emits a final assistant `transcript` with `interrupted: true` and only the heard prefix.
 
 `playedMs` comes from `playback.progress` when the device sends it. Otherwise the host estimates it from wall time since the first audio chunk, capped at the audio sent.
+
+Speech that starts while the host is still `thinking` (transcribing or generating, with nothing playing yet) does not interrupt: a click or breath on a Bluetooth mic must not cancel the request in flight. In the composed lane, an utterance that ends during a turn runs as the next turn once the current one finishes. An explicit `interrupt` (from the device or `session.interrupt()`) still cancels a reply at any stage. Hosts can also end a long utterance early with `session.flushUtterance()`, for example from a "Send now" button.
 
 ## Tools
 

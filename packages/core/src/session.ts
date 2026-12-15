@@ -83,6 +83,8 @@ export class LiveDeviceSession {
   private readonly transcript: TranscriptEntry[] = [];
   private counters: DisclosureCounters;
   private dropped = { audio: 0, frames: 0, sensors: 0 };
+  private utteranceCounter = 0;
+  private utteranceId: string | null = null;
 
   constructor(private readonly options: LiveDeviceSessionOptions) {
     this.adapter = options.adapter;
@@ -193,6 +195,7 @@ export class LiveDeviceSession {
     this.active = false;
     this.stopRefresh();
     this.vad.reset();
+    this.utteranceId = null;
     this.adapter.flushAudio?.({ reason: "stop" });
     this.playback.clear();
     this.frames.reset();
@@ -212,9 +215,32 @@ export class LiveDeviceSession {
     await this.adapter.disconnect().catch(() => {});
   }
 
-  /** Manual interrupt (for example an on-screen button). */
+  /**
+   * Manual interrupt (for example an on-screen button). Unlike automatic
+   * barge-in it stops any reply in progress, including one still being
+   * transcribed or generated.
+   */
   interrupt(): void {
     if (this.active) this.bargeIn("interrupt");
+  }
+
+  /** True while the local VAD hears the user (an utterance is being captured). */
+  get isUserSpeaking(): boolean {
+    return this.active && this.vad.isSpeaking;
+  }
+
+  /**
+   * Ends the utterance being captured now and sends it as a turn: a "Send now"
+   * escape hatch for noisy rooms where the VAD would keep listening. Returns
+   * false when no utterance is in progress.
+   */
+  flushUtterance(): boolean {
+    if (!this.active) return false;
+    const ev = this.vad.forceEnd();
+    if (!ev) return false;
+    this.logger.info("session.utterance_flushed", {});
+    this.onSpeechEnded();
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -289,7 +315,12 @@ export class LiveDeviceSession {
   }
 
   private onSpeechStarted(): void {
-    if (this.isResponding()) this.bargeIn("barge_in");
+    // Automatic barge-in only while the assistant is audibly answering. A mic
+    // spike while a turn is still being transcribed or generated must not
+    // abort it; `interrupt()` remains the way to cancel those.
+    if (this.isAssistantSpeaking()) this.bargeIn("barge_in");
+    this.utteranceId = `utterance-${++this.utteranceCounter}`;
+    this.emit({ type: "pipeline.stage", turnId: this.utteranceId, stage: "vad", status: "started", atMs: this.clock.now() });
     this.driver.speechStarted();
     const visual = this.frames.onSpeechStart();
     const sensors = this.adapter.capabilities.sensorIn ? this.sensors.snapshot() : undefined;
@@ -302,6 +333,10 @@ export class LiveDeviceSession {
 
   private onSpeechEnded(): void {
     this.stopRefresh();
+    if (this.utteranceId) {
+      this.emit({ type: "pipeline.stage", turnId: this.utteranceId, stage: "vad", status: "completed", atMs: this.clock.now() });
+      this.utteranceId = null;
+    }
     this.driver.speechEnded();
   }
 
@@ -341,10 +376,19 @@ export class LiveDeviceSession {
     return Math.min(p.totalMs, this.clock.now() - p.firstAt);
   }
 
-  private isResponding(): boolean {
-    if (this.driverState !== "listening") return true;
+  private hasAudiblePlayback(): boolean {
     for (const p of this.playback.values()) if (!p.flushed && this.playedMs(p) < p.totalMs) return true;
     return false;
+  }
+
+  /** The assistant is speaking: reply audio is being produced or is still playing. */
+  private isAssistantSpeaking(): boolean {
+    return this.driverState === "speaking" || this.hasAudiblePlayback();
+  }
+
+  /** Any reply in progress, including one still being transcribed or generated. */
+  private isResponding(): boolean {
+    return this.driverState !== "listening" || this.hasAudiblePlayback();
   }
 
   private bargeIn(reason: "barge_in" | "interrupt"): void {

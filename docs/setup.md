@@ -248,7 +248,7 @@ CodePress Mobile hosts the same runtime, with `MetaWearablesAdapter` and `Bridge
 | `error provider_unavailable` (socket closed with code 4403) | The device's `hello.preferences.provider` has no keys on this bridge. Drop the preference or add the key. |
 | Socket closed with code 4400 (`no_hello`) | The device must send `hello` within 10 s of connecting. |
 | `bad_binary` errors | Mic audio must be `0x01` followed by PCM16 little-endian, 16 kHz mono, with an even byte count. Frames are `0x02`, a big-endian uint64 `capturedAtMs`, then JPEG bytes. |
-| The bridge never replies to speech | Stream continuously, silence included. The VAD needs speech about 12 dB above the noise floor (and above −45 dBFS) and about 0.6 s of quiet to end the turn. Check that `session.start` was sent and `state listening` was received. |
+| The bridge never replies to speech | Stream continuously, silence included. The VAD needs speech about 12 dB above the noise floor (and above −38 dBFS) and about 0.6 s of quiet to end the turn; an utterance is cut off after 15 s. Check that `session.start` was sent and `state listening` was received. |
 | Text replies but no audio | The device declared `audioOut: false`, `GLASSES_LIVE_TTS=none` is set, or there is no `OPENAI_API_KEY` for TTS. |
 | The model keeps saying the camera is paused | Frames older than 2 s are never sent. Send frames at least every 1.5 s while the user talks, and sync the device clock with NTP. |
 | Another machine cannot connect | The bridge binds `127.0.0.1` by default. Use `--host` (step 5), and check the firewall and your Tailscale ACLs. |
