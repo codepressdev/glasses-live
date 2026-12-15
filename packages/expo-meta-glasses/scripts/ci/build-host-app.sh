@@ -53,14 +53,16 @@ fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
 cat > App.tsx <<'TSX'
 import { StatusBar } from "expo-status-bar";
 import { Text, View } from "react-native";
-import { createMetaWearablesDeviceAdapter, isMetaGlassesAvailable } from "@glasses-live/expo-meta-glasses";
+import { createMetaWearablesDeviceAdapter, isMetaGlassesAvailable, loadNativeMetaGlassesPreviewView } from "@glasses-live/expo-meta-glasses";
 
 const adapter = createMetaWearablesDeviceAdapter();
+const MetaGlassesPreviewView = loadNativeMetaGlassesPreviewView();
 
 export default function App() {
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
       <Text>{`glasses available: ${isMetaGlassesAvailable()} tools: ${adapter.listDeviceTools().length}`}</Text>
+      {MetaGlassesPreviewView ? <MetaGlassesPreviewView style={{ width: 180, height: 320 }} contentFit="cover" testID="glasses-preview" /> : null}
       <StatusBar style="auto" />
     </View>
   );
@@ -121,6 +123,7 @@ echo "MWDAT symbol references in app binaries: $symbols"
 
 # Here-string, not a pipe: grep -q exits early and pipefail would report the echo's SIGPIPE.
 check "ExpoMetaGlasses module compiled into the app" "grep -q -F ExpoMetaGlassesModule <<<\"\$app_symbols\""
+check "native preview view compiled into the app" "grep -q -F ExpoMetaGlassesPreviewView <<<\"\$app_symbols\""
 
 if [ "$mode" = stub ]; then
   check "no MWDAT framework embedded" "! grep -q MWDAT <<<\"\$embedded\""
@@ -201,6 +204,8 @@ checks = [
     ("frames are JPEG", r.get("framesAreJPEG") is True),
     ("JPEG longest side <= 768 px", 0 < r.get("frameMaxDimension", 0) <= 768),
     ("frames at <= 2 fps (gap >= 450 ms)", r.get("minFrameGapMs", 0) >= 450),
+    ("native preview drew more frames than the model got (stream rate, not 2 fps)", r.get("previewFrames", 0) > r.get("frameCount", 0)),
+    ("native preview blanked after the session stopped", r.get("previewBlankAfterStop") is True),
     ("HFP route checked before camera: simulator route flagged audio_not_on_glasses", "audio_not_on_glasses" in r.get("events", [])),
     ("injected WAV flowed through the mic path", r.get("wavChunks", 0) > 0 and r.get("audioChunksFromWav", 0) >= r.get("wavChunks")),
     ("battery/hinge sensor telemetry emitted", {"glasses.battery", "glasses.hinges"} <= set(r.get("sensorKeys", []))),
