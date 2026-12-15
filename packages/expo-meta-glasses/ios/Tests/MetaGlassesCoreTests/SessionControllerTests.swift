@@ -449,7 +449,7 @@ final class SessionControllerTests: XCTestCase {
     ])
     XCTAssertFalse(options.video)
     XCTAssertEqual(options.resolution, "medium")
-    XCTAssertEqual(options.streamFrameRate, 7)
+    XCTAssertEqual(options.streamFrameRate, 24, "an unsupported rate keeps the default")
     XCTAssertEqual(options.micChunkMs, 10)
     XCTAssertEqual(options.hfpSettleMs, 10_000)
     XCTAssertTrue(options.requireGlassesAudioRoute)

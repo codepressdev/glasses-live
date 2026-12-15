@@ -174,7 +174,11 @@ export interface MetaGlassesStartOptions {
   video?: boolean;
   /** Glasses stream resolution. Default `"medium"` (504×896). */
   resolution?: MetaGlassesResolution;
-  /** Glasses stream frame rate. Default `7`, low enough that streaming survives a locked phone. */
+  /**
+   * Glasses stream frame rate. Default `24`: every frame feeds the native
+   * preview (`loadNativeMetaGlassesPreviewView()`), while model JPEGs stay at
+   * `jpegMaxFps`. Use `7` or lower to favour battery and locked-phone streaming.
+   */
   streamFrameRate?: MetaGlassesStreamFrameRate;
   /** Most JPEG frames per second delivered to JS. Capped at 2. Default `2`. */
   jpegMaxFps?: number;

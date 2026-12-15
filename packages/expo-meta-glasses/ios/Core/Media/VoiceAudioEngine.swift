@@ -21,6 +21,9 @@ protocol VoiceAudioControlling: AnyObject {
 /// until `start()`: constructing this object touches no audio hardware.
 final class VoiceAudioEngine: VoiceAudioControlling {
   private let lock = NSLock()
+  /// Serialises `stop()` against route-change recovery so a stopped engine is
+  /// never restarted. Never taken by the audio thread (the tap takes `lock` only).
+  private let engineLock = NSLock()
   private var engine: AVAudioEngine?
   private var playback: PCMPlaybackQueue?
   private var converter: PCMConverter?
@@ -38,6 +41,19 @@ final class VoiceAudioEngine: VoiceAudioControlling {
 
   /// Optional: called when the engine restarts or fails after an audio configuration change.
   var onConfigurationChange: ((Error?) -> Void)?
+
+  private var configurationChangeCount = 0
+  private var lastTapFormat: AVAudioFormat?
+
+  /// Route changes recovered from so far (tests, diagnostics).
+  var configurationChanges: Int {
+    return lock.locked { configurationChangeCount }
+  }
+
+  /// The input format the mic tap was last installed with (tests, diagnostics).
+  var tapFormat: AVAudioFormat? {
+    return lock.locked { lastTapFormat }
+  }
 
   var isRunning: Bool {
     lock.lock()
@@ -111,8 +127,9 @@ final class VoiceAudioEngine: VoiceAudioControlling {
       forName: .AVAudioEngineConfigurationChange,
       object: newEngine,
       queue: nil
-    ) { [weak self] _ in
-      self?.handleConfigurationChange()
+    ) { [weak self, weak newEngine] _ in
+      guard let newEngine = newEngine else { return }
+      self?.handleConfigurationChange(of: newEngine)
     }
     let keep: Bool = lock.locked {
       guard self.engine === newEngine else { return false }
@@ -149,13 +166,21 @@ final class VoiceAudioEngine: VoiceAudioControlling {
     } catch {
       throw GlassesError.audioEngine("Voice processing unavailable: \(error.localizedDescription)")
     }
-    let format = input.outputFormat(forBus: 0)
-    guard format.sampleRate > 0, format.channelCount > 0 else {
+    guard installTap(on: input) else {
       throw GlassesError.audioEngine("No microphone input is available.")
     }
+  }
+
+  /// Installs the bus-0 mic tap in the input's *current* format. False when the input has no usable format.
+  @discardableResult
+  private func installTap(on input: AVAudioInputNode) -> Bool {
+    let format = input.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else { return false }
     input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
       self?.handleMicBuffer(buffer)
     }
+    lock.locked { lastTapFormat = format }
+    return true
   }
 
   private func handleMicBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -178,23 +203,69 @@ final class VoiceAudioEngine: VoiceAudioControlling {
     deliver(data)
   }
 
-  private func handleConfigurationChange() {
-    // A route change (glasses connect/disconnect) stops the engine; restart
-    // it so capture and playback continue on the new route.
-    lock.lock()
-    let engine = self.engine
-    lock.unlock()
-    guard let engine = engine, !engine.isRunning else { return }
+  /// A route or hardware change (glasses connect/disconnect, Bluetooth HFP
+  /// switching between 48, 24 and 16 kHz) stops the engine and can change the
+  /// input format under the existing tap, which then delivers nothing. Rebuild
+  /// the mic tap in the new format with a fresh converter, then restart so
+  /// capture and playback continue on the new route.
+  private func handleConfigurationChange(of changed: AVAudioEngine) {
+    let outcome: Error?? = recoverFromConfigurationChange(of: changed)
+    // Reported outside the locks: the callback may call `stop()`.
+    if case let .some(error) = outcome { onConfigurationChange?(error) }
+  }
+
+  /// Returns nil when there was nothing to recover (stopped or replaced engine),
+  /// `.some(nil)` on success, `.some(error)` on failure.
+  private func recoverFromConfigurationChange(of changed: AVAudioEngine) -> Error?? {
+    engineLock.lock()
+    defer { engineLock.unlock() }
+    let hadMic: Bool? = lock.locked {
+      guard let engine = self.engine, engine === changed else { return nil }
+      return micActive
+    }
+    guard let hadMic = hadMic else { return nil }
+    let engine = changed
+
+    if engine.isRunning { engine.pause() }
+    let input = engine.inputNode
+    if hadMic { input.removeTap(onBus: 0) }
+    // A fresh converter before the new tap can deliver: it is built for whatever format arrives next.
+    let converter = PCMConverter(outputFormat: PCM.int16Format(sampleRate: PCM.micSampleRate))
+    lock.locked {
+      self.converter = converter
+      self.micActive = false
+    }
+    let micNow = installTap(on: input)
+    lock.locked {
+      if self.engine === engine { self.micActive = micNow }
+      self.configurationChangeCount += 1
+    }
     do {
       engine.prepare()
       try engine.start()
-      onConfigurationChange?(nil)
     } catch {
-      onConfigurationChange?(error)
+      return .some(GlassesError.audioEngine("Could not restart audio after a route change: \(error.localizedDescription)"))
     }
+    if hadMic && !micNow {
+      return .some(GlassesError.audioEngine("No microphone input is available after the audio route changed."))
+    }
+    return .some(nil)
+  }
+
+  /// Runs the route-change recovery as if `AVAudioEngineConfigurationChange` had fired (tests).
+  func simulateConfigurationChangeForTesting() {
+    guard let engine = lock.locked({ self.engine }) else { return }
+    handleConfigurationChange(of: engine)
+  }
+
+  /// True while the underlying `AVAudioEngine` is running (tests).
+  var engineIsRunningForTesting: Bool {
+    return lock.locked { engine }?.isRunning ?? false
   }
 
   func stop() {
+    engineLock.lock()
+    defer { engineLock.unlock() }
     lock.lock()
     let engine = self.engine
     let playback = self.playback

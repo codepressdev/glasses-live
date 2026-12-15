@@ -125,8 +125,16 @@ public final class ExpoMetaGlassesModule: Module {
       self.runAsync(promise) { try await self.runtime.injectWav(uri: uri, realtime: realtime) }
     }
 
+    // <MetaGlassesPreviewView />: the live camera at the stream rate, drawn natively.
+    View(ExpoMetaGlassesPreviewView.self) {
+      Prop("contentFit") { (view: ExpoMetaGlassesPreviewView, fit: String?) in
+        view.setContentFit(fit)
+      }
+    }
+
     OnDestroy {
       self.runtime.stop(reason: "module_destroyed")
+      GlassesPreviewSink.shared.clear()
     }
   }
 

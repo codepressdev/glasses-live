@@ -147,7 +147,13 @@ export interface StateMessage {
 }
 
 export type PipelineStageName = "vad" | "stt" | "llm" | "tts" | "realtime" | "tool";
-export type PipelineStageStatus = "started" | "completed" | "aborted" | "error";
+/**
+ * `empty` ends an `stt` stage whose transcript was empty (nothing intelligible
+ * was heard); hosts can tell the user "Didn't catch that". `vad` stages report
+ * the local speech detector: `started` when the user starts talking,
+ * `completed` when the utterance ends.
+ */
+export type PipelineStageStatus = "started" | "completed" | "aborted" | "error" | "empty";
 
 export interface PipelineStageMessage {
   type: "pipeline.stage";

@@ -40,6 +40,8 @@ final class HEVCFrameSamplerTests: XCTestCase {
     let before = writableFileSnapshot()
 
     let sampler = HEVCFrameSampler(config: .init(maxFps: 2, maxDimension: 768, quality: 0.6))
+    var previews = 0
+    sampler.onDecodedFrame = { _ in previews += 1 }
     var frames: [JPEGFrame] = []
     for (i, sample) in samples.enumerated() {
       if let frame = sampler.process(sample, capturedAtMs: Double(i) * 1000 / 7) { frames.append(frame) }
@@ -47,7 +49,10 @@ final class HEVCFrameSamplerTests: XCTestCase {
     sampler.invalidate()
 
     let after = writableFileSnapshot()
-    XCTAssertEqual(after, before, "decode + JPEG encode must not create or change any file")
+    // Files that other processes delete meanwhile are not writes; anything added or changed is.
+    let written = after.filter { before[$0.key] != $0.value }
+    XCTAssertEqual(written, [:], "decode, preview images and JPEG encode must not create or change any file")
+    XCTAssertEqual(previews, samples.count)
 
     XCTAssertEqual(sampler.decodeErrors, 0)
     XCTAssertEqual(sampler.decodedFrames, 14, "every HEVC frame is decoded to keep the reference chain")

@@ -162,7 +162,7 @@ function decodeDeviceObject(m: Obj): DeviceMessage {
 
 const STATES = ["ready", "starting", "listening", "thinking", "speaking", "stopped"];
 const STAGES = ["vad", "stt", "llm", "tts", "realtime", "tool"];
-const STATUSES = ["started", "completed", "aborted", "error"];
+const STATUSES = ["started", "completed", "aborted", "error", "empty"];
 
 function decodeHostObject(m: Obj): HostMessage {
   switch (m.type) {

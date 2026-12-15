@@ -1,4 +1,5 @@
 #if GLASSES_DAT_ENABLED && DEBUG && canImport(MWDATMockDevice)
+import CoreGraphics
 import Foundation
 
 /// Debug-only end-to-end check on the iOS Simulator, run when the app is
@@ -44,6 +45,20 @@ enum GlassesSelfTest {
     }
   }
 
+  /// Counts what a mounted native preview view would draw.
+  private final class PreviewCounter: GlassesPreviewRendering {
+    private let lock = NSLock()
+    private var frames = 0
+    private var blank = true
+    func renderPreview(_ image: CGImage?) {
+      lock.locked {
+        if image != nil { frames += 1 }
+        blank = image == nil
+      }
+    }
+    var snapshot: (frames: Int, blank: Bool) { lock.locked { (frames, blank) } }
+  }
+
   /// Stands in for the voice engine when the CI simulator has no audio device.
   private final class InjectedOnlyAudio: VoiceAudioControlling {
     private var chunker: PCMChunker?
@@ -78,6 +93,9 @@ enum GlassesSelfTest {
 
       var options = GlassesStartOptions()
       options.hfpSettleMs = 500
+      let preview = PreviewCounter()
+      await MainActor.run { GlassesPreviewSink.shared.attach(preview) }
+      defer { GlassesPreviewSink.shared.detach(preview) }
       var recorder = Recorder()
       var controller: GlassesSessionController
       var start: GlassesStartResult
@@ -114,6 +132,7 @@ enum GlassesSelfTest {
       result["framesAreJPEG"] = frames.allSatisfy { $0.data.starts(with: [0xFF, 0xD8, 0xFF]) }
       let gaps = zip(frames, frames.dropFirst()).map { $1.capturedAtMs - $0.capturedAtMs }
       result["minFrameGapMs"] = gaps.min() ?? -1
+      result["previewFrames"] = preview.snapshot.frames
 
       if let wavPath = wavPath {
         let audio = try WavReader.parse(try Data(contentsOf: URL(fileURLWithPath: wavPath)))
@@ -138,6 +157,7 @@ enum GlassesSelfTest {
       result["sensorKeys"] = snapshot.sensors
       result["events"] = snapshot.events
       controller.stop(reason: "selftest_done")
+      result["previewBlankAfterStop"] = await waitFor(seconds: 2) { preview.snapshot.blank }
       MockDeviceHarness.shared.disable()
       result["ok"] = true
     } catch {

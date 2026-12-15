@@ -98,14 +98,20 @@ package's own code is MIT and contains no Meta code.
    route. If the mic or speaker is the phone's own, it emits
    `{ type: "audio_not_on_glasses", route }`; with
    `requireGlassesAudioRoute: true` it fails instead.
-3. Only then starts the toolkit camera stream: raw HEVC at 504×896, 7 fps by
-   default (low enough to keep streaming with the phone locked). Every sample
-   is decoded in memory with VideoToolbox; at most 2 per second are scaled to
-   ≤ 768 px and JPEG-encoded on the CPU. Nothing is written to disk.
+3. Only then starts the toolkit camera stream: raw HEVC at 504×896, 24 fps by
+   default (pass `streamFrameRate: 7` or lower to favour battery and
+   streaming with the phone locked). Every sample is decoded in memory with
+   VideoToolbox and drawn by the native preview view at the stream rate; at
+   most 2 per second are scaled to ≤ 768 px and JPEG-encoded on the CPU for
+   the model. Nothing is written to disk.
 
 Nothing touches the mic, camera, Bluetooth or audio session before
 `startSession()`. Closing the hinges, `stopSession()` and `disconnect()` stop
 everything immediately (camera first) and drop the last frame.
+
+When the audio route changes (glasses connect or disconnect, or Bluetooth HFP
+switches sample rate), the voice engine reinstalls its mic tap in the new input
+format with a fresh converter and restarts, so capture keeps flowing.
 
 Mic audio is 16 kHz mono PCM16 in 40 ms chunks. Reply audio is 24 kHz mono
 PCM16 by default (other rates are resampled on the device). The native player
@@ -113,6 +119,24 @@ counts every sample it hands to the output, so `playedMs` is what the user
 actually heard. `flushAudio()` empties the queue so the next render cycle is
 silent; `flushPlayback()` does the same and returns
 `{ playedMs, droppedMs, flushLatencyMs }`.
+
+### Camera preview
+
+`onVideoFrame` JPEGs are for the model (≤ 2 fps). For the screen, render the
+native preview, which draws every decoded frame directly (no JPEG, base64 or
+bridge traffic), drops frames rather than queueing when the UI is busy, and
+blanks when the session stops:
+
+```tsx
+import { loadNativeMetaGlassesPreviewView } from "@glasses-live/expo-meta-glasses";
+
+const MetaGlassesPreviewView = loadNativeMetaGlassesPreviewView(); // null without the native view
+
+{MetaGlassesPreviewView ? <MetaGlassesPreviewView style={{ flex: 1 }} contentFit="cover" /> : null}
+```
+
+It returns `null` in Expo Go, on web and Android, in tests and in binaries built
+before the view existed. In stub builds the view exists but stays empty.
 
 ### Sensor keys
 

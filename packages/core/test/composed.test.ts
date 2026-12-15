@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   AnthropicVisionAdapter,
   ComposedTurnDriver,
+  errorDetail,
   GeminiVisionAdapter,
+  HttpError,
   LiveDeviceSession,
   ManualClock,
   MemoryDeviceAdapter,
@@ -283,26 +285,123 @@ describe("SseTurnEndpointAdapter", () => {
   });
 });
 
+/** Holds every transcription until the test settles it; records aborts. */
+function heldStt(stt: MockSttAdapter) {
+  const pending: Array<{ resolve: (text: string) => void; signal: AbortSignal; ms: number }> = [];
+  stt.transcribe = (req) =>
+    new Promise((resolve, reject) => {
+      stt.clips.push((req.pcm.length * 1000) / req.sampleRate);
+      req.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      pending.push({ resolve: (text) => resolve({ text }), signal: req.signal, ms: (req.pcm.length * 1000) / req.sampleRate });
+    });
+  return pending;
+}
+
 describe("ComposedTurnDriver STT edge cases", () => {
-  it("keeps audio interrupted during transcription for the next utterance", async () => {
+  it("a noise blip while the request is being transcribed does not abort it, and the transcript reaches the model", async () => {
+    const llm = new MockVisionLlmAdapter({ reply: "The silver bar." });
+    const { adapter, clock, session, stt, events, finals } = rig(llm);
+    const pending = heldStt(stt);
+    const feed = (ms: number, loud: boolean) => {
+      for (let t = 0; t < ms; t += 20) {
+        adapter.emitAudio(loud ? tone(20) : silence(20));
+        clock.advance(20);
+      }
+    };
+    await session.start();
+    // A real request, then a 40 ms click/breath on the HFP mic while STT is in flight.
+    feed(200, false);
+    feed(600, true);
+    feed(700, false);
+    await until(() => pending.length === 1, "first transcription");
+    expect(session.currentState).toBe("thinking");
+    feed(40, true);
+    feed(800, false);
+    expect(adapter.flushes).toEqual([]);
+    expect(pending[0]!.signal.aborted).toBe(false);
+    expect(events.some((e) => e.type === "pipeline.stage" && e.stage === "stt" && e.status === "aborted")).toBe(false);
+
+    pending[0]!.resolve("Which bar is the neutral bus?");
+    await until(() => finals().some((f) => f.role === "assistant"), "answer");
+    expect(llm.requests).toHaveLength(1);
+    expect(finals().map((f) => [f.role, f.text])).toEqual([
+      ["user", "Which bar is the neutral bus?"],
+      ["assistant", "The silver bar."],
+    ]);
+    // The blip was queued behind the turn and transcribes to nothing.
+    await until(() => pending.length === 2, "queued blip transcription");
+    pending[1]!.resolve("");
+    await until(() => events.some((e) => e.type === "pipeline.stage" && e.stage === "stt" && e.status === "empty"), "stt empty");
+    expect(llm.requests).toHaveLength(1);
+    expect(session.currentState).toBe("listening");
+  });
+
+  it("a manual interrupt during transcription keeps the audio for the next utterance", async () => {
     const llm = new MockVisionLlmAdapter({ reply: "Sure." });
-    const { session, speak, stt, driver, finals } = rig(llm);
+    const { session, speak, stt, driver, finals, events } = rig(llm);
     // Make the first transcription hang until aborted.
     let first = true;
     const original = stt.transcribe.bind(stt);
     stt.transcribe = async (req) => {
       if (first) {
         first = false;
+        stt.clips.push((req.pcm.length * 1000) / req.sampleRate);
         return new Promise((_, reject) => req.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
       }
       return original(req);
     };
     await session.start();
     speak(400);
+    await until(() => stt.clips.length === 1, "first transcription");
+    session.interrupt();
+    expect(events.some((e) => e.type === "pipeline.stage" && e.stage === "stt" && e.status === "aborted")).toBe(true);
     speak(400);
     await until(() => finals().some((f) => f.role === "assistant"), "answer");
     // The second clip includes the first (two 400 ms bursts plus pre-roll and hangovers).
-    expect(stt.clips[0]).toBeGreaterThan(2000);
+    expect(stt.clips[1]).toBeGreaterThan(2000);
     expect(driver.getHistory().filter((m) => m.role === "user")).toHaveLength(1);
+  });
+
+  it("reports an empty transcript as stt empty and returns to listening without calling the model", async () => {
+    const llm = new MockVisionLlmAdapter({ reply: "Never sent." });
+    const { session, speak, events } = rig(llm, { transcript: "" });
+    await session.start();
+    speak();
+    await until(() => events.some((e) => e.type === "pipeline.stage" && e.stage === "stt" && e.status === "empty"), "stt empty");
+    const stt = events.filter((e): e is Extract<HostMessage, { type: "pipeline.stage" }> => e.type === "pipeline.stage" && e.stage === "stt");
+    expect(stt.map((e) => e.status)).toEqual(["started", "empty"]);
+    expect(llm.requests).toHaveLength(0);
+    expect(session.currentState).toBe("listening");
+  });
+
+  it("includes the HTTP status in a failed transcription's error message", async () => {
+    const llm = new MockVisionLlmAdapter({ reply: "Never sent." });
+    const { session, speak, stt, events } = rig(llm);
+    stt.transcribe = async () => {
+      throw new HttpError(401, "Transcription");
+    };
+    await session.start();
+    speak();
+    await until(() => events.some((e) => e.type === "error"), "error");
+    expect(events.find((e) => e.type === "error")).toEqual({
+      type: "error",
+      code: "stt_failed",
+      message: "The transcription request failed (HTTP 401)",
+    });
+    expect(session.currentState).toBe("listening");
+  });
+});
+
+describe("errorDetail", () => {
+  it("keeps status and reason but never secrets", () => {
+    expect(errorDetail(new HttpError(503, "Speech"))).toBe("HTTP 503");
+    expect(errorDetail(Object.assign(new Error("Bad Request"), { status: 400 }))).toBe("HTTP 400: Bad Request");
+    const detail = errorDetail(
+      new Error("POST https://api.example.com/v1/voice/transcriptions?key=AIzaSyA1234567890abcdefghij failed: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig api_key=sk-live-abcdef1234567890"),
+    );
+    expect(detail).toContain("https://api.example.com/v1/voice/transcriptions");
+    expect(detail).not.toMatch(/AIza|eyJhbGci|sk-live|abcdef1234567890/);
+    expect(errorDetail(new Error("x".repeat(500))).length).toBeLessThanOrEqual(120);
+    expect(errorDetail(undefined)).toBe("");
   });
 });

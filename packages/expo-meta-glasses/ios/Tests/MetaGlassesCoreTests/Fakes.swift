@@ -255,6 +255,12 @@ func writableFileSnapshot() -> [String: Int] {
     guard let enumerator = FileManager.default.enumerator(atPath: root) else { continue }
     let isPreferences = root.hasSuffix("/Preferences")
     while let relative = enumerator.nextObject() as? String {
+      // iOS system daemons (PosterKit, assetsd) churn files in the simulator's
+      // shared tmp/PFTemporaryDirectory after boot; nothing there is ours.
+      if relative == "PFTemporaryDirectory" || relative.hasPrefix("PFTemporaryDirectory/") {
+        enumerator.skipDescendants()
+        continue
+      }
       let path = (root as NSString).appendingPathComponent(relative)
       if isPreferences && !ownPrefixes.contains(where: { path.hasPrefix($0) }) { continue }
       let attributes = try? FileManager.default.attributesOfItem(atPath: path)

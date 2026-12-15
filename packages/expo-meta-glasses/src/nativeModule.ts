@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from "expo-modules-core";
+import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 
 import type {
   MetaGlassesAudioRoute,
@@ -104,6 +104,48 @@ export interface NativeMetaGlassesModule {
 export function loadNativeMetaGlassesModule(): NativeMetaGlassesModule | null {
   try {
     return requireOptionalNativeModule<NativeMetaGlassesModule>(NATIVE_MODULE_NAME) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Props of the native glasses camera preview. */
+export interface MetaGlassesPreviewViewProps {
+  /** `"cover"` (default) fills the view and crops; `"contain"` shows the whole frame. */
+  contentFit?: "cover" | "contain";
+  /** React Native view style (size it like any `View`). */
+  style?: unknown;
+  testID?: string;
+  pointerEvents?: "auto" | "none" | "box-none" | "box-only";
+}
+
+/** The React component for the native preview (a `React.ComponentType` in an app). */
+export type MetaGlassesPreviewViewComponent = ReturnType<typeof requireNativeViewManager<MetaGlassesPreviewViewProps>>;
+
+let previewView: MetaGlassesPreviewViewComponent | null = null;
+
+/** True when the linked native module registers the preview view (older binaries do not). */
+function nativePreviewViewRegistered(native: object): boolean {
+  const expo = (globalThis as { expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown } }).expo;
+  if (typeof expo?.getViewConfig === "function") return expo.getViewConfig(NATIVE_MODULE_NAME, undefined) != null;
+  const prototypes = (native as { ViewPrototypes?: unknown }).ViewPrototypes;
+  return typeof prototypes === "object" && prototypes !== null && NATIVE_MODULE_NAME in prototypes;
+}
+
+/**
+ * Loads `<MetaGlassesPreviewView />`: the glasses' live camera drawn natively
+ * at the stream frame rate (24 fps by default), with no JPEG or base64 hop
+ * through JS. It shows nothing until a session streams video and blanks when
+ * the session stops. Returns `null` when unavailable (Expo Go, web, Android,
+ * tests, or a binary built before the view existed). Never throws.
+ */
+export function loadNativeMetaGlassesPreviewView(): MetaGlassesPreviewViewComponent | null {
+  if (previewView) return previewView;
+  try {
+    const native = requireOptionalNativeModule<object>(NATIVE_MODULE_NAME);
+    if (!native || !nativePreviewViewRegistered(native)) return null;
+    previewView = requireNativeViewManager<MetaGlassesPreviewViewProps>(NATIVE_MODULE_NAME) ?? null;
+    return previewView;
   } catch {
     return null;
   }

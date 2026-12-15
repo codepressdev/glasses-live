@@ -95,12 +95,75 @@ describe("barge-in", () => {
     expect(driver.interrupts).toEqual([]);
   });
 
+  it("does not barge in while a turn is still being transcribed or generated", async () => {
+    const { adapter, driver, session, events } = setup();
+    await session.start();
+    driver.ctx!.emit({ type: "state", state: "thinking" });
+    for (let i = 0; i < 4; i++) adapter.emitAudio(tone(10));
+    expect(driver.speechStarts).toBe(1);
+    expect(driver.interrupts).toEqual([]);
+    expect(adapter.flushes).toEqual([]);
+    expect(events.some((e) => e.type === "playback.flush")).toBe(false);
+    expect(session.currentState).toBe("thinking");
+  });
+
+  it("still barges in when the assistant is speaking before any audio has played", async () => {
+    const { adapter, driver, session } = setup();
+    await session.start();
+    driver.ctx!.emit({ type: "state", state: "speaking" });
+    for (let i = 0; i < 4; i++) adapter.emitAudio(tone(10));
+    expect(driver.interrupts).toEqual([{ responseSeq: -1, playedMs: 0 }]);
+    expect(adapter.flushes).toEqual([{ reason: "barge_in" }]);
+  });
+
+  it("interrupt() still cancels a turn that is thinking", async () => {
+    const { driver, session, adapter } = setup();
+    await session.start();
+    driver.ctx!.emit({ type: "state", state: "thinking" });
+    session.interrupt();
+    expect(driver.interrupts).toEqual([{ responseSeq: -1, playedMs: 0 }]);
+    expect(adapter.flushes).toEqual([{ reason: "interrupt" }]);
+    expect(session.currentState).toBe("listening");
+  });
+
   it("never pushes audio to devices without audioOut", async () => {
     const { adapter, driver, session } = setup({ capabilities: { audioOut: false } });
     await session.start();
     driver.ctx!.emit({ type: "audio", responseSeq: 1, pcm: new Int16Array(2400) });
     expect(adapter.played).toEqual([]);
     expect(driver.ctx!.audioOut).toBe(false);
+  });
+});
+
+const vadStages = (events: HostMessage[]) =>
+  events.filter((e): e is Extract<HostMessage, { type: "pipeline.stage" }> => e.type === "pipeline.stage" && e.stage === "vad");
+
+describe("utterance signals", () => {
+  it("reports each utterance as a vad pipeline stage", async () => {
+    const { adapter, session, events } = setup();
+    await session.start();
+    adapter.emitAudio(silence(200));
+    expect(session.isUserSpeaking).toBe(false);
+    adapter.emitAudio(tone(100));
+    expect(session.isUserSpeaking).toBe(true);
+    adapter.emitAudio(silence(700));
+    expect(vadStages(events).map((e) => [e.turnId, e.status])).toEqual([
+      ["utterance-1", "started"],
+      ["utterance-1", "completed"],
+    ]);
+  });
+
+  it("flushUtterance() sends the utterance now, even while sound continues", async () => {
+    const { adapter, driver, session, events } = setup();
+    await session.start();
+    expect(session.flushUtterance()).toBe(false);
+    adapter.emitAudio(tone(500));
+    expect(driver.speechStarts).toBe(1);
+    expect(session.flushUtterance()).toBe(true);
+    expect(driver.speechEnds).toBe(1);
+    expect(session.isUserSpeaking).toBe(false);
+    expect(vadStages(events).map((e) => e.status)).toEqual(["started", "completed"]);
+    expect(session.flushUtterance()).toBe(false);
   });
 });
 

@@ -18,7 +18,9 @@ final class GlassesRuntime {
   func cameraPermission(request: Bool) async throws -> String { throw GlassesError.notCompiled }
 
   func start(_ options: [String: Any]) async throws -> [String: Any] { throw GlassesError.notCompiled }
-  func stop(reason: String) {}
+  func stop(reason: String) {
+    GlassesPreviewSink.shared.clear()
+  }
 
   func pushAudio(base64: String, sampleRate: Double) throws {}
   func flushPlayback() -> [String: Any] { ["playedMs": 0, "droppedMs": 0, "flushLatencyMs": 0] }

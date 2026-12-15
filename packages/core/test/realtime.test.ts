@@ -109,7 +109,8 @@ describe("OpenAIRealtimeDriver", () => {
     r.feed(60, true);
     await until(() => s.ofType("conversation.item.truncate").length === 1, "truncate");
     expect(s.ofType("response.cancel")).toHaveLength(1);
-    expect(s.ofType("conversation.item.truncate")[0]).toEqual({ type: "conversation.item.truncate", item_id: "item_a", content_index: 0, audio_end_ms: 800 });
+    // The VAD needs 30 ms of speech, so it fires on the second 20 ms chunk, 820 ms into playback.
+    expect(s.ofType("conversation.item.truncate")[0]).toEqual({ type: "conversation.item.truncate", item_id: "item_a", content_index: 0, audio_end_ms: 820 });
     expect(r.adapter.flushes).toEqual([{ seq: 1, reason: "barge_in" }]);
     expect(r.events.some((e) => e.type === "playback.flush")).toBe(true);
     expect(r.finals().map((f) => [f.role, f.text, f.interrupted ?? false])).toEqual([
