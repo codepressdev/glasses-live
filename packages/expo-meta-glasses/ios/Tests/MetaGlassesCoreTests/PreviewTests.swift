@@ -330,6 +330,10 @@ final class AudioRouteChangeTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(seen.count, 2)
     XCTAssertTrue(seen.allSatisfy { $0 == nil }, "\(seen)")
     XCTAssertTrue(engine.isRunning)
+    // CI simulators without audio hardware can stop the engine again with a real
+    // configuration change; the same handler restarts it from the notification thread.
+    let deadline = Date().addingTimeInterval(5)
+    while !engine.engineIsRunningForTesting && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     XCTAssertTrue(engine.engineIsRunningForTesting, "the engine is running again on the new route")
     XCTAssertTrue(engine.isLockFreeForTesting, "recovery must not leave the state lock held")
     if engine.micActive {
