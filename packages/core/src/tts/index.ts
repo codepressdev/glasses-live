@@ -11,6 +11,13 @@ export interface TtsRequest {
 export interface TtsAdapter {
   readonly name: string;
   readonly sampleRate: number;
+  /**
+   * The adapter plays speech itself (an on-device voice) instead of yielding
+   * PCM, so `synthesize` must never run for two clauses at once. Drivers then
+   * speak strictly one clause after another; otherwise they may synthesise
+   * later clauses ahead of time.
+   */
+  readonly speaksDirectly?: boolean;
   synthesize(request: TtsRequest): AsyncIterable<Int16Array>;
 }
 
@@ -80,6 +87,8 @@ export class OpenAISpeechTts implements TtsAdapter {
 
 export interface CallbackTtsOptions {
   sampleRate?: number;
+  /** See {@link TtsAdapter.speaksDirectly}: set when `synthesize` plays the audio itself. */
+  speaksDirectly?: boolean;
   synthesize: (text: string, options: { voice?: string; signal: AbortSignal }) => AsyncIterable<Int16Array> | Promise<Int16Array>;
 }
 
@@ -87,9 +96,11 @@ export interface CallbackTtsOptions {
 export class CallbackTtsAdapter implements TtsAdapter {
   readonly name = "callback";
   readonly sampleRate: number;
+  readonly speaksDirectly: boolean;
 
   constructor(private readonly options: CallbackTtsOptions) {
     this.sampleRate = options.sampleRate ?? SPEAKER_SAMPLE_RATE;
+    this.speaksDirectly = options.speaksDirectly ?? false;
   }
 
   async *synthesize(req: TtsRequest): AsyncGenerator<Int16Array> {

@@ -78,7 +78,7 @@ describe("EnergyVad", () => {
   });
 
   it("uses HFP-friendly defaults", () => {
-    expect(DEFAULT_VAD_OPTIONS).toMatchObject({ minSpeechDbfs: -38, startFrames: 3, maxUtteranceMs: 15_000, noiseFloorMinDbfs: -65, noiseFloorMaxDbfs: -20 });
+    expect(DEFAULT_VAD_OPTIONS).toMatchObject({ hangoverMs: 450, minSpeechDbfs: -38, startFrames: 3, maxUtteranceMs: 15_000, noiseFloorMinDbfs: -65, noiseFloorMaxDbfs: -20 });
   });
 
   it("survives all-zero HFP startup frames, ignores -42 dBFS room noise and still hears -22 dBFS speech", () => {
@@ -93,8 +93,8 @@ describe("EnergyVad", () => {
     const ended = vad.process(level(1000, -42));
     expect(ended).toHaveLength(1);
     expect(ended[0]!.type).toBe("speech_ended");
-    expect(ended[0]!.atMs - 1800).toBeGreaterThanOrEqual(600);
-    expect(ended[0]!.atMs - 1800).toBeLessThan(700);
+    expect(ended[0]!.atMs - 1800).toBeGreaterThanOrEqual(450);
+    expect(ended[0]!.atMs - 1800).toBeLessThan(550);
     expect(vad.isSpeaking).toBe(false);
   });
 
@@ -149,13 +149,65 @@ describe("ClauseChunker", () => {
     expect(c.flush()).toEqual(["The copper one"]);
   });
 
-  it("splits long clauses at commas, then hard at ~80 chars", () => {
+  it("splits a long first clause at a comma, then hard at ~90 chars", () => {
     const c = new ClauseChunker();
     expect(c.push("When you look at the panel closely, you will see")).toEqual(["When you look at the panel closely,"]);
-    const long = "word ".repeat(30);
-    const out = c.push(long);
+    const d = new ClauseChunker();
+    const out = d.push("word ".repeat(30));
     expect(out.length).toBeGreaterThan(0);
-    for (const clause of out) expect(clause.length).toBeLessThanOrEqual(80);
+    expect(out[0]!.length).toBeLessThanOrEqual(90);
+  });
+
+  it("keeps the first clause short, then coalesces later sentences into fuller clauses", () => {
+    const reply =
+      "Yes, that's the neutral bus. The copper bar below it is the ground bar. " +
+      "Both bond together in the main panel. Never work on it while the main breaker is on. " +
+      "If you are unsure, call a licensed electrician.";
+    const c = new ClauseChunker();
+    const out: string[] = [];
+    for (const word of reply.split(/(?<= )/)) out.push(...c.push(word));
+    out.push(...c.flush());
+    // The first clause is out as soon as its sentence ends.
+    expect(out[0]).toBe("Yes, that's the neutral bus.");
+    // Later clauses join short sentences: at least 60 characters (bar the final flush), at most 200.
+    for (const clause of out.slice(1, -1)) {
+      expect(clause.length).toBeGreaterThanOrEqual(60);
+      expect(clause.length).toBeLessThanOrEqual(200);
+    }
+    expect(out.join(" ")).toBe(reply);
+    // Five sentences make three TTS requests instead of five.
+    expect(out).toHaveLength(3);
+
+    const legacy = new ClauseChunker({ minClauseChars: 24, maxClauseChars: 80 });
+    const legacyOut: string[] = [];
+    for (const word of reply.split(/(?<= )/)) legacyOut.push(...legacy.push(word));
+    legacyOut.push(...legacy.flush());
+    expect(legacyOut.length).toBeGreaterThan(out.length);
+  });
+
+  it("splits a long later clause at a sentence end or comma within maxClauseChars", () => {
+    const c = new ClauseChunker();
+    expect(c.push("Sure. ")).toEqual(["Sure."]);
+    const long =
+      "The main breaker sits at the top of the panel and controls every circuit in the house, " +
+      "so switch it off before you remove the dead front cover and keep one hand in your pocket while you work near the live bus bars at the top ";
+    const out = c.push(long);
+    expect(out).toEqual(["The main breaker sits at the top of the panel and controls every circuit in the house,"]);
+    expect(c.flush()[0]).toMatch(/^so switch it off/);
+    const words = new ClauseChunker();
+    words.push("Okay. ");
+    for (const clause of words.push("word ".repeat(80))) expect(clause.length).toBeLessThanOrEqual(200);
+  });
+
+  it("respects explicit minClauseChars/maxClauseChars as single thresholds for every clause", () => {
+    const c = new ClauseChunker({ minClauseChars: 24, maxClauseChars: 80 });
+    expect(c.push("Yes. That is it. ")).toEqual(["Yes.", "That is it."]);
+    expect(c.push("When you look at the panel closely, you will see")).toEqual(["When you look at the panel closely,"]);
+    for (const clause of c.push("word ".repeat(30))) expect(clause.length).toBeLessThanOrEqual(80);
+
+    const custom = new ClauseChunker({ firstMinClauseChars: 10, firstMaxClauseChars: 40, minClauseChars: 30, maxClauseChars: 100 });
+    expect(custom.push("Okay, here it goes. Short one. ")).toEqual(["Okay, here it goes."]);
+    expect(custom.push("Another short one. ")).toEqual(["Short one. Another short one."]);
   });
 
   it("does not split decimals", () => {

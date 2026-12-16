@@ -366,7 +366,10 @@ export function createMetaWearablesDeviceAdapter(options: MetaWearablesDeviceAda
       case READ_GLASSES_STATUS_TOOL:
         return module.readGlassesStatus();
       case CAPTURE_LATEST_FRAME_INFO_TOOL: {
-        const info = await module.captureLatestFrameInfo(args.includeImage === true);
+        // Never the JPEG, whatever the model passes: base64 image bytes in a
+        // text tool result overflow backend limits (HTTP 413), and fresh
+        // frames already reach the model as image parts on user turns.
+        const info = await module.captureLatestFrameInfo(false);
         if (!info) throw new Error("No camera frame has been received yet.");
         return info;
       }

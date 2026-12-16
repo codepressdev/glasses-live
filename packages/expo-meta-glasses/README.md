@@ -149,7 +149,9 @@ sent only when its value changes.
 - `read_glasses_status`: connection, battery, hinges, worn, thermal state,
   audio route, stream state, age of the latest frame.
 - `capture_latest_frame_info`: size, bytes, capture time and age of the
-  latest frame; with `includeImage: true` also the JPEG as base64.
+  latest frame. It never returns the image: fresh frames already reach the
+  model as image parts on each user turn, and a base64 JPEG inside a text
+  tool result is large enough to be rejected by backends (HTTP 413).
 
 ### Extras
 

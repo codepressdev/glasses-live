@@ -13,9 +13,13 @@ import {
   MockVisionLlmAdapter,
   OpenAICompatibleVisionAdapter,
   SseTurnEndpointAdapter,
+  trimTrailingSilence,
+  type ComposedTurnDriverOptions,
   type FetchLike,
   type HostMessage,
   type ResponseLike,
+  type TtsAdapter,
+  type TtsRequest,
   type VisionLlmAdapter,
 } from "../src/index.js";
 import { controlledResponse, jpeg, silence, sseResponse, tone, until } from "./helpers.js";
@@ -38,7 +42,10 @@ function fakeFetch(responder: (req: Captured, index: number) => ResponseLike): {
   return { fetch, requests };
 }
 
-function rig(llm: VisionLlmAdapter, opts: { audioOut?: boolean; tools?: boolean; transcript?: string } = {}) {
+function rig(
+  llm: VisionLlmAdapter,
+  opts: { audioOut?: boolean; tools?: boolean; transcript?: string; tts?: TtsAdapter; driver?: Partial<ComposedTurnDriverOptions> } = {},
+) {
   const clock = new ManualClock();
   const adapter = new MemoryDeviceAdapter({
     kind: "glasses",
@@ -51,7 +58,7 @@ function rig(llm: VisionLlmAdapter, opts: { audioOut?: boolean; tools?: boolean;
   });
   const tts = new MockTtsAdapter({ msPerChar: 60 });
   const stt = new MockSttAdapter({ transcripts: [opts.transcript ?? "Which bar is the neutral bus?", "Wait, what about the copper one?"] });
-  const driver = new ComposedTurnDriver({ stt, llm, tts });
+  const driver = new ComposedTurnDriver({ stt, llm, tts: opts.tts ?? tts, ...opts.driver });
   const session = new LiveDeviceSession({ adapter, driver, clock });
   const events: HostMessage[] = [];
   session.onEvent((e) => events.push(e));
@@ -357,8 +364,8 @@ describe("ComposedTurnDriver STT edge cases", () => {
     expect(events.some((e) => e.type === "pipeline.stage" && e.stage === "stt" && e.status === "aborted")).toBe(true);
     speak(400);
     await until(() => finals().some((f) => f.role === "assistant"), "answer");
-    // The second clip includes the first (two 400 ms bursts plus pre-roll and hangovers).
-    expect(stt.clips[1]).toBeGreaterThan(2000);
+    // The second clip includes the first (two 400 ms bursts plus pre-roll and trimmed hangovers).
+    expect(stt.clips[1]).toBeGreaterThan(stt.clips[0]! + 400);
     expect(driver.getHistory().filter((m) => m.role === "user")).toHaveLength(1);
   });
 
@@ -389,6 +396,218 @@ describe("ComposedTurnDriver STT edge cases", () => {
       message: "The transcription request failed (HTTP 401)",
     });
     expect(session.currentState).toBe("listening");
+  });
+});
+
+/** A TTS adapter whose clauses the test feeds and ends by hand. */
+class HeldTts implements TtsAdapter {
+  readonly name = "held";
+  readonly sampleRate = 24_000;
+  readonly calls: Array<{
+    text: string;
+    signal: AbortSignal;
+    chunk(value: number, samples?: number): void;
+    end(): void;
+    fail(err: unknown): void;
+  }> = [];
+
+  constructor(readonly speaksDirectly = false) {}
+
+  synthesize(req: TtsRequest): AsyncIterable<Int16Array> {
+    const items: Array<Int16Array | "end" | { error: unknown }> = [];
+    let wake: (() => void) | null = null;
+    const push = (item: (typeof items)[number]) => {
+      items.push(item);
+      wake?.();
+    };
+    req.signal.addEventListener("abort", () => push({ error: new DOMException("aborted", "AbortError") }), { once: true });
+    this.calls.push({
+      text: req.text,
+      signal: req.signal,
+      chunk: (value, samples = 2400) => push(new Int16Array(samples).fill(value)),
+      end: () => push("end"),
+      fail: (error) => push({ error }),
+    });
+    return (async function* () {
+      for (;;) {
+        while (items.length === 0) await new Promise<void>((r) => (wake = r));
+        const item = items.shift()!;
+        if (item === "end") return;
+        if (item instanceof Int16Array) yield item;
+        else throw item.error;
+      }
+    })();
+  }
+}
+
+/** One sentence per clause, so each sentence is one TTS request. */
+const perSentence: Partial<ComposedTurnDriverOptions> = { chunker: { minClauseChars: 1, maxClauseChars: 200 } };
+const THREE = "First clause here. Second clause here. Third clause here.";
+
+describe("ComposedTurnDriver TTS prefetch", () => {
+  const playedValues = (adapter: MemoryDeviceAdapter) => adapter.played.map((c) => c.pcm[0]);
+  const ttsStages = (events: HostMessage[]) =>
+    events.filter((e): e is Extract<HostMessage, { type: "pipeline.stage" }> => e.type === "pipeline.stage" && e.stage === "tts").map((e) => e.status);
+
+  it("synthesises later clauses while clause 1 is still in flight and emits strictly in clause order", async () => {
+    const tts = new HeldTts();
+    const llm = new MockVisionLlmAdapter({ reply: THREE, chunkChars: 200 });
+    const { adapter, session, speak, events, finals } = rig(llm, { tts, driver: perSentence });
+    await session.start();
+    speak();
+    await until(() => tts.calls.length === 3, "three clauses in flight");
+    expect(tts.calls.map((c) => c.text)).toEqual(["First clause here.", "Second clause here.", "Third clause here."]);
+
+    // Clause 2 and 3 finish first: nothing of theirs may play before clause 1.
+    tts.calls[1]!.chunk(2);
+    tts.calls[1]!.end();
+    tts.calls[2]!.chunk(3);
+    tts.calls[2]!.end();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(adapter.played).toEqual([]);
+
+    tts.calls[0]!.chunk(1);
+    await until(() => adapter.played.length === 1, "clause 1 streams as it arrives");
+    expect(playedValues(adapter)).toEqual([1]);
+    tts.calls[0]!.chunk(1);
+    tts.calls[0]!.end();
+    await until(() => finals().some((f) => f.role === "assistant"), "answer");
+    // Clause 2 and 3 were buffered and follow clause 1 with no new request.
+    expect(playedValues(adapter)).toEqual([1, 1, 2, 3]);
+    expect(ttsStages(events)).toEqual(["started", "completed", "started", "completed", "started", "completed"]);
+    expect(session.getDisclosure().ttsCharsSent).toBe("First clause here.".length + "Second clause here.".length + "Third clause here.".length);
+    expect(finals().filter((f) => f.role === "assistant")).toHaveLength(1);
+  });
+
+  it("keeps at most ttsConcurrency clauses in flight", async () => {
+    const tts = new HeldTts();
+    const llm = new MockVisionLlmAdapter({ reply: THREE, chunkChars: 200 });
+    const { adapter, session, speak, finals } = rig(llm, { tts, driver: { ...perSentence, ttsConcurrency: 2 } });
+    await session.start();
+    speak();
+    await until(() => tts.calls.length === 2, "two clauses in flight");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(tts.calls).toHaveLength(2);
+    tts.calls[0]!.chunk(1);
+    tts.calls[0]!.end();
+    await until(() => tts.calls.length === 3, "third clause starts once the first is out");
+    tts.calls[1]!.chunk(2);
+    tts.calls[1]!.end();
+    tts.calls[2]!.chunk(3);
+    tts.calls[2]!.end();
+    await until(() => finals().some((f) => f.role === "assistant"), "answer");
+    expect(playedValues(adapter)).toEqual([1, 2, 3]);
+  });
+
+  it("barge-in mid-prefetch aborts every in-flight clause and emits nothing after the turn ends", async () => {
+    const tts = new HeldTts();
+    const llm = new MockVisionLlmAdapter({ reply: THREE, chunkChars: 200 });
+    const { adapter, session, speak, events, finals, driver } = rig(llm, { tts, driver: perSentence });
+    await session.start();
+    speak();
+    await until(() => tts.calls.length === 3, "three clauses in flight");
+    tts.calls[0]!.chunk(1, 24_000); // 1 s of clause 1
+    tts.calls[1]!.chunk(2);
+    await until(() => adapter.played.length === 1, "clause 1 audio");
+
+    session.interrupt();
+    expect(tts.calls.every((c) => c.signal.aborted)).toBe(true);
+    const doneAt = events.findIndex((e) => e.type === "transcript" && e.interrupted === true);
+    expect(doneAt).toBeGreaterThan(-1);
+    // Late audio from the aborted requests is dropped.
+    tts.calls[1]!.end();
+    tts.calls[2]!.chunk(3);
+    tts.calls[2]!.end();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(playedValues(adapter)).toEqual([1]);
+    expect(events.slice(doneAt).some((e) => e.type === "pipeline.stage" && e.stage === "tts" && e.status === "started")).toBe(false);
+    const interrupted = finals().find((f) => f.interrupted);
+    expect(interrupted?.text ?? "").not.toMatch(/Second|Third/);
+    expect(driver.getHistory().at(-1)?.text ?? "").not.toMatch(/Second|Third/);
+  });
+
+  it("a clause that fails while an earlier one plays fails the turn once, after the earlier clause", async () => {
+    const tts = new HeldTts();
+    const llm = new MockVisionLlmAdapter({ reply: THREE, chunkChars: 200 });
+    const { adapter, session, speak, events } = rig(llm, { tts, driver: perSentence });
+    await session.start();
+    speak();
+    await until(() => tts.calls.length === 3, "three clauses in flight");
+    tts.calls[1]!.fail(new HttpError(503, "Speech"));
+    tts.calls[2]!.chunk(3);
+    tts.calls[2]!.end();
+    tts.calls[0]!.chunk(1);
+    await until(() => adapter.played.length === 1, "clause 1 audio");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(events.some((e) => e.type === "error")).toBe(false);
+
+    tts.calls[0]!.end();
+    await until(() => events.some((e) => e.type === "error"), "error");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events.filter((e) => e.type === "error")).toEqual([
+      { type: "error", code: "tts_failed", message: "The speech request failed (HTTP 503)" },
+    ]);
+    expect(tts.calls[2]!.signal.aborted).toBe(true);
+    expect(playedValues(adapter)).toEqual([1]);
+    expect(events.some((e) => e.type === "pipeline.stage" && e.stage === "tts" && e.status === "error")).toBe(true);
+    expect(session.currentState).toBe("listening");
+  });
+
+  it("speaks one clause at a time when the adapter speaksDirectly", async () => {
+    const tts = new HeldTts(true);
+    const llm = new MockVisionLlmAdapter({ reply: THREE, chunkChars: 200 });
+    const { session, speak, finals } = rig(llm, { tts, driver: perSentence });
+    await session.start();
+    speak();
+    for (let i = 0; i < 3; i++) {
+      await until(() => tts.calls.length === i + 1, `clause ${i + 1}`);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(tts.calls).toHaveLength(i + 1);
+      tts.calls[i]!.end();
+    }
+    await until(() => finals().some((f) => f.role === "assistant"), "answer");
+    expect(tts.calls.map((c) => c.text)).toEqual(["First clause here.", "Second clause here.", "Third clause here."]);
+  });
+});
+
+describe("Trailing silence trim", () => {
+  it("cuts the VAD hangover to ~150 ms before STT without touching speech", async () => {
+    const llm = new MockVisionLlmAdapter({ reply: "Okay." });
+    const { session, speak, stt, finals } = rig(llm);
+    await session.start();
+    speak(600);
+    await until(() => finals().some((f) => f.role === "assistant"), "answer");
+    // 200 ms pre-roll (all the rig sends) + 600 ms speech + 150 ms kept of the
+    // 450 ms hangover; untrimmed it would be about 1240 ms.
+    expect(stt.clips[0]).toBeGreaterThanOrEqual(940);
+    expect(stt.clips[0]).toBeLessThanOrEqual(960);
+  });
+
+  it("keeps quiet words, never goes below minMs and can be disabled", () => {
+    const rate = 16_000;
+    const clip = (...parts: Int16Array[]) => {
+      const out = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) {
+        out.set(p, o);
+        o += p.length;
+      }
+      return out;
+    };
+    const ms = (pcm: Int16Array) => (pcm.length * 1000) / rate;
+    // Loud speech, a quiet trailing word (-40 dBFS), then near-silence.
+    const speech = clip(tone(400, 8000), tone(200, 300), tone(500, 10));
+    expect(ms(trimTrailingSilence(speech, rate, { keepMs: 150, minMs: 200 }))).toBe(750);
+    // A whisper in digital silence is never emptied.
+    const whisper = clip(tone(300, 20), new Int16Array(rate / 2));
+    expect(trimTrailingSilence(whisper, rate, { keepMs: 150, minMs: 200 })).toBe(whisper);
+    // A short click is kept to at least minMs.
+    const click = clip(tone(20, 8000), new Int16Array(rate / 2));
+    expect(ms(trimTrailingSilence(click, rate, { keepMs: 0, minMs: 200 }))).toBe(200);
+    // Speech right up to the end is untouched; Infinity disables trimming.
+    const loud = tone(500, 8000);
+    expect(trimTrailingSilence(loud, rate, { keepMs: 150, minMs: 200 })).toBe(loud);
+    expect(trimTrailingSilence(speech, rate, { keepMs: Infinity, minMs: 200 })).toBe(speech);
   });
 });
 

@@ -32,7 +32,7 @@ export const DEFAULT_VAD_OPTIONS: Readonly<Required<VadOptions>> = Object.freeze
   thresholdDb: 12,
   minSpeechDbfs: -38,
   startFrames: 3,
-  hangoverMs: 600,
+  hangoverMs: 450,
   maxUtteranceMs: 15_000,
   noiseFloorMinDbfs: -65,
   noiseFloorMaxDbfs: -20,
