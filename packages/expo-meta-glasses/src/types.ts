@@ -235,7 +235,10 @@ export interface MetaGlassesFrameInfo {
   capturedAtMs: number;
   ageMs: number;
   seq: number;
-  /** Present only when the tool was called with `includeImage: true`. */
+  /**
+   * Set only when the native module is asked for the image directly; the
+   * `capture_latest_frame_info` device tool never asks for it.
+   */
   jpegBase64?: string;
 }
 

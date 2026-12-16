@@ -148,11 +148,11 @@ describe("LiveDeviceAdapter conformance", () => {
   it("runs read_glasses_status and capture_latest_frame_info, rejecting on failure", async () => {
     const { native, adapter } = setup();
     await expect(adapter.invokeDeviceTool("read_glasses_status")).resolves.toEqual(SAMPLE_STATUS);
-    await expect(adapter.invokeDeviceTool("capture_latest_frame_info", { includeImage: true })).resolves.toMatchObject({
+    await expect(adapter.invokeDeviceTool("capture_latest_frame_info")).resolves.toMatchObject({
       width: 432,
       height: 768,
     });
-    expect(native.calls.find((c) => c.method === "captureLatestFrameInfo")?.args).toEqual([true]);
+    expect(native.calls.find((c) => c.method === "captureLatestFrameInfo")?.args).toEqual([false]);
     await expect(adapter.invokeDeviceTool("self_destruct")).rejects.toThrow("Unknown device tool: self_destruct");
 
     native.readGlassesStatus = async () => {
@@ -161,6 +161,21 @@ describe("LiveDeviceAdapter conformance", () => {
     native.captureLatestFrameInfo = async () => null;
     await expect(adapter.invokeDeviceTool("read_glasses_status")).rejects.toThrow("glasses asleep");
     await expect(adapter.invokeDeviceTool("capture_latest_frame_info")).rejects.toThrow(/No camera frame/);
+  });
+
+  it("capture_latest_frame_info never asks for the image, even if a model passes includeImage: true", async () => {
+    const { native, adapter } = setup();
+    const tool = adapter.listDeviceTools().find((t) => t.name === "capture_latest_frame_info");
+    expect(tool?.parameters).toEqual({ type: "object", properties: {}, additionalProperties: false });
+    expect(tool?.description).not.toMatch(/includeImage|base64/);
+    native.captureLatestFrameInfo = async (includeImage) => {
+      native.calls.push({ method: "captureLatestFrameInfo", args: [includeImage] });
+      return { width: 432, height: 768, bytes: 40_000, capturedAtMs: 1, ageMs: 80, seq: 9, ...(includeImage ? { jpegBase64: "A".repeat(150_000) } : {}) };
+    };
+    const info = (await adapter.invokeDeviceTool("capture_latest_frame_info", { includeImage: true })) as Record<string, unknown>;
+    expect(native.calls.filter((c) => c.method === "captureLatestFrameInfo").map((c) => c.args)).toEqual([[false]]);
+    expect(info.jpegBase64).toBeUndefined();
+    expect(JSON.stringify(info).length).toBeLessThan(1024);
   });
 
   it("pushes reply audio as base64 PCM16 at the chunk's rate", async () => {

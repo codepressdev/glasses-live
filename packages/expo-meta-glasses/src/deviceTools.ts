@@ -13,14 +13,11 @@ export const META_GLASSES_DEVICE_TOOLS: readonly DeviceToolSpec[] = Object.freez
   },
   {
     name: CAPTURE_LATEST_FRAME_INFO_TOOL,
+    // Metadata only: fresh frames already reach the model as image parts on
+    // each user turn, and a base64 JPEG in a text tool result is 70-150 KB,
+    // which overflows backend tool-result limits (HTTP 413).
     description:
-      "Describe the most recent camera frame from the glasses (size, byte count, capture time and age). Set includeImage to true to also receive the JPEG as base64.",
-    parameters: {
-      type: "object",
-      properties: {
-        includeImage: { type: "boolean", description: "Also return the JPEG bytes as base64." },
-      },
-      additionalProperties: false,
-    },
+      "Describe the most recent camera frame from the glasses: size, byte count, capture time and age. The image itself is already attached to the user's message.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
   },
 ]);

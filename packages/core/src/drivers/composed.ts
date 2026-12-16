@@ -16,15 +16,35 @@ export interface ComposedTurnDriverOptions {
   tts?: TtsAdapter;
   chunker?: ClauseChunkerOptions;
   maxImages?: number;
-  /** Oldest messages beyond this are dropped from the model context. */
+  /**
+   * Oldest messages beyond this are dropped from the model context (default
+   * {@link DEFAULT_MAX_HISTORY_MESSAGES}). Lower it when a backend caps the
+   * number of messages per request.
+   */
   maxHistoryMessages?: number;
   maxToolRounds?: number;
   /** Audio kept from before the VAD fired, so the first syllable is not clipped. */
   preRollMs?: number;
   /** Utterances shorter than this are ignored (coughs, clicks). */
   minUtteranceMs?: number;
+  /**
+   * Trailing quiet kept at the end of an utterance before it is sent to STT
+   * (default 150 ms). The rest of the VAD hangover is trimmed so uploads are
+   * smaller; speech is never cut. `Infinity` disables trimming.
+   */
+  trailingSilenceMs?: number;
+  /**
+   * Clauses synthesised at once, counting the one being emitted (default 3).
+   * Clause N+1 is fetched while clause N is still synthesising or playing, and
+   * audio is always emitted in clause order. Ignored (always 1) for a
+   * `TtsAdapter` with `speaksDirectly`.
+   */
+  ttsConcurrency?: number;
   maxTokens?: number;
 }
+
+/** Default {@link ComposedTurnDriverOptions.maxHistoryMessages}. */
+export const DEFAULT_MAX_HISTORY_MESSAGES = 40;
 
 interface SpokenClause {
   text: string;
@@ -54,9 +74,29 @@ interface Utterance {
   context: TurnContext;
 }
 
-interface SpeakQueue {
-  chain: Promise<void>;
+/** One clause on its way to the speaker: synthesised ahead, emitted in order. */
+interface ClauseJob {
+  text: string;
+  started: boolean;
+  done: boolean;
+  failed: boolean;
   error: unknown;
+  /** Speaker-rate PCM received and not yet emitted. */
+  chunks: Int16Array[];
+  /** Wakes the emitter when chunks arrive or synthesis ends. */
+  wake: (() => void) | null;
+}
+
+interface SpeechQueue {
+  jobs: ClauseJob[];
+  /** Index of the clause being emitted. */
+  next: number;
+  /** A clause failed to synthesise: start no further prefetches. */
+  failed: boolean;
+  /** The emitter loop is running (cleared synchronously when it exits). */
+  pumping: boolean;
+  /** The latest emitter loop. Never rejects. */
+  pump: Promise<void>;
 }
 
 /**
@@ -66,8 +106,11 @@ interface SpeakQueue {
  *   → streaming vision LLM → clause chunker → streaming TTS → 24 kHz audio
  *
  * Clause N is synthesised as soon as it is complete, while the model is
- * still writing clause N+1. Barge-in aborts every in-flight request through
- * one `AbortController` and keeps only the spoken prefix in history.
+ * still writing clause N+1, and later clauses are synthesised while earlier
+ * ones are still being fetched or played (`ttsConcurrency`), so there is no
+ * network gap between clauses. Audio is always emitted in clause order.
+ * Barge-in aborts every in-flight request through one `AbortController` and
+ * keeps only the spoken prefix in history.
  *
  * An utterance that ends while a turn is still in flight (and was not
  * interrupted) waits for that turn and then runs as the next turn, so a noise
@@ -147,15 +190,20 @@ export class ComposedTurnDriver implements ModelDriver {
 
   speechEnded(): void {
     if (!this.utterance) return;
-    const clip = concatPcm(this.utterance);
+    let clip = concatPcm(this.utterance);
     const context = this.pendingContext;
     this.utterance = null;
     this.pendingContext = { images: [], notes: [] };
-    if (durationMs(clip.length, MIC_SAMPLE_RATE) < (this.options.minUtteranceMs ?? 200)) {
+    const minUtteranceMs = this.options.minUtteranceMs ?? 200;
+    if (durationMs(clip.length, MIC_SAMPLE_RATE) < minUtteranceMs) {
       // Too short to be a request on its own (cough, click); still glue it to
       // audio kept from an interrupted transcription.
       if (!this.carry) return;
     }
+    clip = trimTrailingSilence(clip, MIC_SAMPLE_RATE, {
+      keepMs: this.options.trailingSilenceMs ?? 150,
+      minMs: minUtteranceMs,
+    });
     let next: Utterance = { clip, context };
     if (this.carry) {
       next = joinUtterances(this.carry, next);
@@ -289,7 +337,7 @@ export class ComposedTurnDriver implements ModelDriver {
     t.stage = "llm";
 
     // 3. Stream the model; speak clause by clause.
-    const speakQueue: SpeakQueue = { chain: Promise.resolve(), error: null };
+    const speech: SpeechQueue = { jobs: [], next: 0, failed: false, pumping: false, pump: Promise.resolve() };
     const maxRounds = this.options.maxToolRounds ?? 4;
     try {
       for (let round = 0; round <= maxRounds; round++) {
@@ -310,13 +358,13 @@ export class ComposedTurnDriver implements ModelDriver {
             roundText += ev.delta;
             t.text += ev.delta;
             ctx.emit({ type: "transcript", turnId: t.id, role: "assistant", text: t.text, final: false });
-            if (ctx.audioOut) for (const clause of chunker.push(ev.delta)) this.enqueueSpeech(t, clause, speakQueue);
+            if (ctx.audioOut) for (const clause of chunker.push(ev.delta)) this.enqueueSpeech(t, clause, speech);
           } else if (ev.type === "tool_call") {
             toolCalls.push(ev.call);
           }
         }
         if (!live()) return;
-        if (ctx.audioOut) for (const clause of chunker.flush()) this.enqueueSpeech(t, clause, speakQueue);
+        if (ctx.audioOut) for (const clause of chunker.flush()) this.enqueueSpeech(t, clause, speech);
         ctx.emit({ type: "stage", turnId: t.id, stage: "llm", status: "completed" });
         this.history.push(toolCalls.length ? { role: "assistant", text: roundText, toolCalls } : { role: "assistant", text: roundText });
         if (toolCalls.length === 0) break;
@@ -327,11 +375,8 @@ export class ComposedTurnDriver implements ModelDriver {
           this.history.push({ role: "tool", callId: call.id, name: call.name, result });
         }
       }
-      await speakQueue.chain;
-      if (speakQueue.error) {
-        t.stage = "tts";
-        throw speakQueue.error;
-      }
+      // A speech failure fails the turn from the emitter (see emitClauses).
+      while (speech.pumping) await speech.pump;
     } catch (err) {
       if (!live()) return;
       return this.fail(t, t.stage, `${t.stage}_failed`, err);
@@ -345,37 +390,110 @@ export class ComposedTurnDriver implements ModelDriver {
     this.runQueued();
   }
 
-  private enqueueSpeech(t: Turn, text: string, queue: SpeakQueue): void {
-    queue.chain = queue.chain
-      .then(() => (queue.error ? undefined : this.speak(t, text)))
-      .catch((err: unknown) => {
-        queue.error ??= err;
-      });
+  /**
+   * Queues a clause for speech. PCM-yielding adapters synthesise up to
+   * `ttsConcurrency` clauses at once and buffer them; an adapter that
+   * `speaksDirectly` gets one clause at a time.
+   */
+  private enqueueSpeech(t: Turn, text: string, queue: SpeechQueue): void {
+    if (t.controller.signal.aborted) return;
+    queue.jobs.push({ text, started: false, done: false, failed: false, error: null, chunks: [], wake: null });
+    this.prefetch(t, queue);
+    if (!queue.pumping) {
+      queue.pumping = true;
+      queue.pump = this.emitClauses(t, queue);
+    }
   }
 
-  private async speak(t: Turn, text: string): Promise<void> {
+  /** Starts synthesis for the clauses inside the concurrency window. */
+  private prefetch(t: Turn, queue: SpeechQueue): void {
+    const tts = this.options.tts;
+    if (!tts || queue.failed || t.controller.signal.aborted) return;
+    const limit = tts.speaksDirectly ? 1 : Math.max(1, Math.floor(this.options.ttsConcurrency ?? 3));
+    const end = Math.min(queue.jobs.length, queue.next + limit);
+    for (let i = queue.next; i < end; i++) {
+      const job = queue.jobs[i];
+      if (job && !job.started) this.synthesize(t, job, queue);
+    }
+  }
+
+  /** Runs one clause's synthesis into its buffer. Never rejects. */
+  private synthesize(t: Turn, job: ClauseJob, queue: SpeechQueue): void {
     const ctx = this.ctx;
     const tts = this.options.tts;
-    if (!ctx || !tts || t.controller.signal.aborted) return;
-    ctx.emit({ type: "stage", turnId: t.id, stage: "tts", status: "started" });
-    ctx.emit({ type: "usage", ttsChars: text.length });
-    const clause: SpokenClause = { text, startMs: t.audioMs, durMs: 0 };
-    t.clauses.push(clause);
+    if (!ctx || !tts) return;
+    job.started = true;
+    ctx.emit({ type: "usage", ttsChars: job.text.length });
+    const signal = t.controller.signal;
     const resampler = tts.sampleRate === SPEAKER_SAMPLE_RATE ? null : new Resampler(tts.sampleRate, SPEAKER_SAMPLE_RATE);
-    for await (const chunk of tts.synthesize({ text, signal: t.controller.signal, ...(ctx.voice ? { voice: ctx.voice } : {}) })) {
-      if (t.controller.signal.aborted || this.turn !== t) return;
-      const pcm = resampler ? resampler.process(chunk) : chunk;
-      if (pcm.length === 0) continue;
-      if (!t.speaking) {
-        t.speaking = true;
-        ctx.emit({ type: "state", state: "speaking" });
+    void (async () => {
+      try {
+        for await (const chunk of tts.synthesize({ text: job.text, signal, ...(ctx.voice ? { voice: ctx.voice } : {}) })) {
+          if (signal.aborted) break;
+          const pcm = resampler ? resampler.process(chunk) : chunk;
+          if (pcm.length === 0) continue;
+          job.chunks.push(pcm);
+          job.wake?.();
+        }
+      } catch (err) {
+        if (!signal.aborted) {
+          job.failed = true;
+          job.error = err;
+          queue.failed = true;
+        }
+      } finally {
+        job.done = true;
+        job.wake?.();
       }
-      const ms = durationMs(pcm.length, SPEAKER_SAMPLE_RATE);
-      clause.durMs += ms;
-      t.audioMs += ms;
-      ctx.emit({ type: "audio", responseSeq: t.seq, pcm });
+    })();
+  }
+
+  /**
+   * Emits queued clauses strictly in order, streaming each as its audio
+   * arrives. Stops at the first failed clause and fails the turn once.
+   * Never rejects.
+   */
+  private async emitClauses(t: Turn, queue: SpeechQueue): Promise<void> {
+    const signal = t.controller.signal;
+    const ctx = this.ctx;
+    const live = () => this.turn === t && this.ctx === ctx && !signal.aborted;
+    try {
+      while (ctx && live() && queue.next < queue.jobs.length) {
+        const job = queue.jobs[queue.next] as ClauseJob;
+        this.prefetch(t, queue);
+        ctx.emit({ type: "stage", turnId: t.id, stage: "tts", status: "started" });
+        const clause: SpokenClause = { text: job.text, startMs: t.audioMs, durMs: 0 };
+        t.clauses.push(clause);
+        for (;;) {
+          while (job.chunks.length > 0) {
+            if (!live()) return;
+            const pcm = job.chunks.shift() as Int16Array;
+            if (!t.speaking) {
+              t.speaking = true;
+              ctx.emit({ type: "state", state: "speaking" });
+            }
+            const ms = durationMs(pcm.length, SPEAKER_SAMPLE_RATE);
+            clause.durMs += ms;
+            t.audioMs += ms;
+            ctx.emit({ type: "audio", responseSeq: t.seq, pcm });
+          }
+          if (job.done || !live()) break;
+          await waitForJob(job, signal);
+        }
+        if (!live()) return;
+        if (job.failed) {
+          t.stage = "tts";
+          this.fail(t, "tts", "tts_failed", job.error);
+          return;
+        }
+        ctx.emit({ type: "stage", turnId: t.id, stage: "tts", status: "completed" });
+        queue.next++;
+      }
+    } catch (err) {
+      if (live()) this.fail(t, "tts", "tts_failed", err);
+    } finally {
+      queue.pumping = false;
     }
-    if (!t.controller.signal.aborted) ctx.emit({ type: "stage", turnId: t.id, stage: "tts", status: "completed" });
   }
 
   private fail(t: Turn, stage: "stt" | "llm" | "tts", code: string, err: unknown): void {
@@ -395,13 +513,69 @@ export class ComposedTurnDriver implements ModelDriver {
   }
 
   private trimHistory(): void {
-    const max = this.options.maxHistoryMessages ?? 40;
+    const max = Math.max(1, this.options.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES);
     if (this.history.length <= max) return;
     let cut = this.history.length - max;
     // Never start on a tool result or an assistant message.
     while (cut < this.history.length && this.history[cut]?.role !== "user") cut++;
     this.history.splice(0, cut);
   }
+}
+
+/** Resolves when the job has new audio or has ended, or the turn was aborted. */
+function waitForJob(job: ClauseJob, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      job.wake = null;
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    job.wake = done;
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+const TRIM_FRAME_MS = 10;
+/** Frames (10 ms) at the end of a clip used to estimate its noise level. */
+const TRIM_NOISE_FRAMES = 30;
+
+/**
+ * Drops trailing quiet from an utterance clip, keeping `keepMs` of it after
+ * the last voiced frame and never shortening the clip below `minMs`.
+ *
+ * A frame counts as voiced when it is louder than both the clip's noise
+ * (estimated from its last 300 ms, the VAD hangover) + 6 dB and its loudest
+ * frame - 30 dB, with the gate clamped to [-60, -38] dBFS. Anything the VAD
+ * could have called speech (above -38 dBFS) is therefore always kept, and a
+ * clip with no frame above the gate (a whisper in silence) is returned
+ * unchanged.
+ */
+export function trimTrailingSilence(clip: Int16Array, sampleRate: number, options: { keepMs: number; minMs: number }): Int16Array {
+  if (!Number.isFinite(options.keepMs)) return clip;
+  const frame = Math.max(1, Math.round((sampleRate * TRIM_FRAME_MS) / 1000));
+  const frames = Math.floor(clip.length / frame);
+  if (frames === 0) return clip;
+  const db = new Float64Array(frames);
+  let peak = -Infinity;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = f * frame; i < (f + 1) * frame; i++) {
+      const s = (clip[i] ?? 0) / 32768;
+      sum += s * s;
+    }
+    db[f] = 20 * Math.log10(Math.sqrt(sum / frame) + 1e-9);
+    if ((db[f] as number) > peak) peak = db[f] as number;
+  }
+  const tail = Array.from(db.subarray(Math.max(0, frames - TRIM_NOISE_FRAMES))).sort((a, b) => a - b);
+  const noise = tail[Math.floor(tail.length / 2)] as number;
+  const gate = Math.min(-38, Math.max(-60, noise + 6, peak - 30));
+  if (peak < gate) return clip;
+  let last = frames - 1;
+  while (last > 0 && (db[last] as number) < gate) last--;
+  const keepSamples = Math.round((Math.max(0, options.keepMs) * sampleRate) / 1000);
+  const minSamples = Math.round((Math.max(0, options.minMs) * sampleRate) / 1000);
+  const length = Math.max((last + 1) * frame + keepSamples, minSamples);
+  return length >= clip.length ? clip : clip.slice(0, length);
 }
 
 function joinUtterances(a: Utterance, b: Utterance): Utterance {
